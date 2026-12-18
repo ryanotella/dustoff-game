@@ -511,16 +511,18 @@ try {
     if (!gun.online) gun.repair(gun.maxHp);
     for (const e of [...g.activeEnts()]) if (e.type === 'tank' || e.type === 'drone') e.dead = true;
     const t2 = new Tank(g, 'lowtank', 0, lowX); t2.update = () => {}; g.addEnt(t2);
-    for (const e of [...g.ents.values()]) if (e.type === 'eng' && Math.abs(e.x - t2.x) < 30) g.removeEnt(e);
+    // the gun holds fire with civilians/engineers near the burst: clear any that wandered over
+    for (const e of [...g.ents.values()]) if ((e.type === 'eng' || e.type === 'civ') && Math.abs(e.x - t2.x) < 40) g.removeEnt(e);
+    g.homeCivs = g.homeCivs.filter((c) => Math.abs(c.x - t2.x) >= 40);
     gun.planT = 0; gun.reload = 0;
     const kinds = []; const fp = g.fireProjectile.bind(g);
     g.fireProjectile = (pp, auth) => { kinds.push(pp.k); return fp(pp, auth); };
     for (let i = 0; i < 120 && !kinds.length; i++) gun.update(1 / 60);
     g.fireProjectile = fp;
-    const plan = gun.shot;
+    const plan = gun.shot, friends = [...g.activeEnts()].filter((e) => (e.type === 'civ' || e.type === 'eng') && Math.abs(e.x - t2.x) < 40).length;
     g.removeEnt(t2);
     const [px, py] = gun.pivot;
-    return { selfSafe, kinds, drop: +(py - t2.y).toFixed(1), dist: +(t2.x - px).toFixed(0), below: plan ? +(Math.sin(plan.goal)).toFixed(2) : null };
+    return { selfSafe, kinds, drop: +(py - t2.y).toFixed(1), dist: +(t2.x - px).toFixed(0), below: plan ? +(Math.sin(plan.goal)).toFixed(2) : null, friends };
   });
   ok(duel.selfSafe, "a tank's own shell doesn't damage it", JSON.stringify(duel));
   ok(duel.kinds[0] === 'h', 'artillery fires HE at tanks', JSON.stringify(duel));

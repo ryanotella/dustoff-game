@@ -49,6 +49,8 @@ function readInput() {
 
 // ---------------------------------------------------------------- menu
 $('server').value = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host || 'localhost:8080'}/ws`;
+// Multiplayer is gated behind ?mp=1 until it's ready.
+if (new URLSearchParams(location.search).has('mp')) $('mp').hidden = false;
 $('solo').onclick = () => {
   const q = new URLSearchParams(location.search);
   const seed = +q.get('seed') || Math.floor(Math.random() * 2 ** 31);

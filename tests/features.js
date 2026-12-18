@@ -871,7 +871,7 @@ try {
   // ---- multiplayer: engineer fills replicate to the other client
   console.log('multiplayer fills');
   const p1 = await page('mp1'), p2 = await page('mp2');
-  for (const [p, n] of [[p1, 'Alpha'], [p2, 'Bravo']]) { await p.goto(URL); await p.fill('#name', n); await p.click('#multi'); }
+  for (const [p, n] of [[p1, 'Alpha'], [p2, 'Bravo']]) { await p.goto(URL + '?mp=1'); await p.fill('#name', n); await p.click('#multi'); }
   await sleep(2500);
   const ownerIdx = (await Promise.all([p1, p2].map((p) => p.evaluate(() => window.__game.owns(0))))).indexOf(true);
   const own = [p1, p2][ownerIdx];

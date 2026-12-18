@@ -85,7 +85,7 @@ try {
   // ---- multiplayer: two clients sharing the home base
   const p1 = await page('mp1'), p2 = await page('mp2');
   for (const [p, n] of [[p1, 'Alpha'], [p2, 'Bravo']]) {
-    await p.goto(URL);
+    await p.goto(URL + '?mp=1');
     await p.fill('#name', n);
     await p.click('#multi');
   }

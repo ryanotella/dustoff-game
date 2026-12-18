@@ -9,7 +9,7 @@ Vanilla JavaScript and raw WebGL2, with no build step and no engine.
 
 ### [▶ Play in your browser](https://d2jx8g0tm7lyfg.cloudfront.net)
 
-<sub>Solo only online. Multiplayer needs the bundled server (see <a href="#running-locally">Running locally</a>).</sub>
+<sub>Solo only. Multiplayer is experimental and switched off for now.</sub>
 
 <br>
 
@@ -31,7 +31,7 @@ Every rescue makes your bases stronger. Civilians shelter in the hangar, and som
 - **Paradrops.** Drop passengers over a base without landing. Watch out for your rotor and enemy fire while they're under canopy.
 - **Crashes with weight.** A downed chopper falls in flames, craters the ground and leaves a burning wreck that smokes for minutes.
 - **3D procedural audio.** All sound is synthesised in WebAudio, with HRTF positioning, air absorption and speed-of-sound delay.
-- **Multiplayer.** A small Node relay shares one world, with terrain edits and enemy simulation split between players.
+- **Multiplayer (experimental).** A small Node relay shares one world, with terrain edits and enemy simulation split between players. Switched off by default.
 
 <table>
   <tr>
@@ -84,7 +84,7 @@ just install   # or: npm install
 just serve     # or: npm start
 ```
 
-Then open http://localhost:8080 and pick **Solo** or **Multiplayer**. Solo also runs from any static file server.
+Then open http://localhost:8080 and pick **Fly solo**. Solo also runs from any static file server.
 
 | URL option | Effect |
 |---|---|
@@ -92,8 +92,9 @@ Then open http://localhost:8080 and pick **Solo** or **Multiplayer**. Solo also 
 | `?terrain=hilly` | Use the hillier terrain profile |
 | `?res=2` | Halve the cell size for finer detail |
 | `?autostart=1` | Skip the menu |
+| `?mp=1` | Show the experimental multiplayer menu |
 
-For multiplayer, every player connects to the same server. The server's `RES` and `TERRAIN` environment variables set cell size and terrain for everyone.
+For multiplayer, open the game with `?mp=1`; every player connects to the same server. The server's `RES` and `TERRAIN` environment variables set cell size and terrain for everyone.
 
 ### Tests
 

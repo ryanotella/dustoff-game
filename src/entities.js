@@ -1,7 +1,7 @@
 // Gameplay entities. Entities belong to a "home" chunk; in multiplayer the
 // chunk's owner simulates them (update) and everyone else interpolates
 // snapshots (follow).
-import { WH, CW, airDensity } from './world.js';
+import { WH, CW, airDensity, isVeg } from './world.js';
 import { RES } from './res.js';
 import { clamp, hash1, hash2 } from './util.js';
 import {
@@ -12,6 +12,7 @@ const GRAV = 55;
 const PARA_RANGE = 220;  // parachute drops land within this of a base pad
 const PARA_MIN_ALT = 18; // height the chute needs to open
 const LIFT_MAX = GRAV * 1.9;
+export const DRONE_LEASH = 240; // how far a drone chases from where it spawned
 const sign = (v) => (v < 0 ? -1 : 1);
 
 class Ent {
@@ -151,8 +152,10 @@ export class Heli extends Ent {
     let want = Math.min(LIFT_MAX, hover);
     if (input.up) want = LIFT_MAX;
     if (input.down) want = GRAV * 0.3;
-    this.lift += (want - this.lift) * Math.min(1, dt * 5);
-    this.rotorSpeed += ((this.lift / GRAV) * 34 - this.rotorSpeed) * Math.min(1, dt * 3);
+    // collective spools down faster than up, so S (or releasing W) drops promptly
+    this.lift += (want - this.lift) * Math.min(1, dt * (want < this.lift ? 8 : 5));
+    const rs = (this.lift / GRAV) * 34;
+    this.rotorSpeed += (rs - this.rotorSpeed) * Math.min(1, dt * (rs < this.rotorSpeed ? 5 : 3));
 
     const thrust = this.lift * rho;
     // Horizontal performance (acceleration and so top speed) drops steadily
@@ -168,6 +171,7 @@ export class Heli extends Ent {
 
     this.move(dt);
     this.updateVis();
+    this.chopVeg(dt);
 
     // gun
     this.fireCd -= dt;
@@ -353,6 +357,36 @@ export class Heli extends Ent {
     const ge = 1 + 0.1 * Math.max(0, 1 - (this.alt || 0) / 30);
     const thrust = Math.min(LIFT_MAX, GRAV / Math.cos(p) / rho) * rho;
     return Math.sin(p) * thrust * rho * Math.exp(-(this.y - 60) / 1400) * ge / 0.45;
+  }
+
+  // Spinning rotors chop through trees: a few leaves (or a branch) per tick
+  // where the main or tail rotor meets vegetation, and the canopy drags a little.
+  chopVeg(dt) {
+    const w = this.g.world, m = this.mask;
+    this.chopT = (this.chopT || 0) - dt;
+    if (this.rotorSpeed < 10) return;
+    let hit = null, n = 0;
+    for (let lx = 0.5; lx <= 45.5; lx += 4.5) {
+      const p = this.toWorld(lx, m.h + 0.3);
+      if (isVeg(w.get(p[0], p[1]))) { n++; hit ??= p; }
+    }
+    const t = this.toWorld(1, m.h - 4);
+    if (isVeg(w.get(t[0], t[1]))) { n++; hit ??= t; }
+    if (!hit) return;
+    this.vx *= 1 - Math.min(0.5, n * 0.25 * dt);
+    this.vy *= 1 - Math.min(0.5, n * 0.25 * dt);
+    if (this.chopT > 0) return;
+    this.chopT = 0.07;
+    this.g.terrainDamage(hit[0], hit[1], 2.2, -2.5);
+  }
+
+  // Height needed to arrest the current descent with full collective: the
+  // lift's spool-up lag, then braking at what thrust exceeds gravity here.
+  // The HUD warns when the ground is closer than this.
+  stopDistance() {
+    const sink = Math.max(0, -this.vy);
+    const a = LIFT_MAX * airDensity(this.y) * Math.cos(this.rot) - GRAV;
+    return a < 1 ? Infinity : sink * 0.25 + sink * sink / (2 * a);
   }
 
   updateVis() {
@@ -725,6 +759,9 @@ export class Drone extends Ent {
     if (t) {
       const side = sign(this.x - t.x);
       gx = t.x + side * 75; gy = t.y + 25 + Math.sin(this.bob) * 8;
+      // leashed to home: Game.activeChunks only covers DRONE_LEASH past the view,
+      // and a drone dragged further would freeze unseen (still on the radar)
+      gx = clamp(gx, this.homeX - DRONE_LEASH, this.homeX + DRONE_LEASH);
       this.reload -= dt;
       if (this.reload <= 0 && Math.hypot(t.x - this.x, t.y - this.y) < 200) {
         this.reload = Math.max(0.9, 1.8 - g.world.difficulty(this.x) * 0.1);

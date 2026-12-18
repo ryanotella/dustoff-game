@@ -33,6 +33,7 @@ jobs:
         with:
           name: screenshots
           path: .scratch/
+          include-hidden-files: true # .scratch is a dot-dir, skipped by default
           retention-days: 7
 
   deploy:

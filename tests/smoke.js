@@ -93,12 +93,15 @@ try {
   await p1.keyboard.down('KeyW'); await sleep(600); await p1.keyboard.up('KeyW');
   await p1.mouse.move(900, 600); await p1.keyboard.down('Space'); await sleep(1200); await p1.keyboard.up('Space');
   await sleep(800);
-  const mp = await Promise.all([p1, p2].map((p) => p.evaluate(() => {
+  // edits (bullets, rotor clipping trees) may still be in flight: wait for agreement
+  const snap = () => Promise.all([p1, p2].map((p) => p.evaluate(() => {
     const g = window.__game;
     let solid = 0;
     for (let ci = -2; ci <= 2; ci++) { let i = 0; for (const v of g.world.chunk(ci).data) { if (v) solid = (solid * 31 + i) >>> 0; i++; } }
     return { id: g.net.id, seed: g.world.seed, remotes: [...g.remote.keys()], owners: g.net.owners.size, solid };
   })));
+  let mp = await snap();
+  for (let t = 0; t < 10 && mp[0].solid !== mp[1].solid; t++) { await sleep(500); mp = await snap(); }
   console.log('mp', mp);
   if (mp[0].seed !== mp[1].seed) errors.push('mp seeds differ');
   if (mp[0].solid !== mp[1].solid) errors.push('mp terrain diverged between clients');

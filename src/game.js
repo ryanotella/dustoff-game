@@ -1,7 +1,7 @@
 // Game state, simulation loop, effects, and multiplayer glue.
-import { World, CW, WH, MAT_COLOR } from './world.js';
+import { World, CW, WH, MAT, MAT_COLOR, isVeg } from './world.js';
 import { Particles, PK } from './particles.js';
-import { Heli, Tank, Drone, Prison, Hatch, Civ, Base, Gun, Eng, Wreck } from './entities.js';
+import { Heli, Tank, Drone, Prison, Hatch, Civ, Base, Gun, Eng, Wreck, DRONE_LEASH } from './entities.js';
 import { makeCivMasks } from './sprites.js';
 import { clamp, rand, randInt, hash1 } from './util.js';
 import { RES } from './res.js';
@@ -36,7 +36,7 @@ export class Game {
     this.civMasks = makeCivMasks();
     this.homeCivs = [];
     this.stats = { rescued: 0, lost: 0 };
-    this.lives = this.net ? Infinity : 3;
+    this.lives = this.net ? Infinity : 5;
     this.gameOver = false;
     this.time = 0;
     this.structs = [];
@@ -443,15 +443,23 @@ export class Game {
   onTerrainRemove(cells, cx, cy) {
     const n = cells.length / 3, q = 1 / RES, area = n * q * q; // area in world units
     const step = Math.max(1, Math.floor(n / (45 * RES)));
-    let cr = 0, cg = 0, cb = 0;
+    let cr = 0, cg = 0, cb = 0, veg = 0;
     for (let i = 0; i < n; i += step) {
-      const x = cells[i * 3] + q / 2, y = cells[i * 3 + 1] + q / 2, col = MAT_COLOR[cells[i * 3 + 2]];
+      const x = cells[i * 3] + q / 2, y = cells[i * 3 + 1] + q / 2, m = cells[i * 3 + 2], col = MAT_COLOR[m];
       const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1;
       const j = rand(0.85, 1.1);
+      if (m === MAT.LEAF) { // leaves flutter down
+        veg++;
+        this.particles.spawn(PK.DEBRIS, x, y, dx / d * rand(4, 18) + rand(-6, 6), Math.abs(dy / d) * rand(4, 16) + rand(2, 10),
+          rand(1.5, 3.2), q, col[0] * j, col[1] * j, col[2] * j, 1, 14, 2.6);
+        continue;
+      }
+      if (m === MAT.WOOD) veg++;
       this.particles.spawn(PK.DEBRIS, x, y, dx / d * rand(8, 35) + rand(-8, 8), Math.abs(dy / d) * rand(10, 40) + rand(5, 25),
         rand(0.6, 1.5), q, col[0] * j, col[1] * j, col[2] * j, 1, 70, 0.5);
       cr += col[0]; cg += col[1]; cb += col[2];
     }
+    if (veg * step >= n) { this.sound.thud(cx, cy, area / 25); return; } // only foliage: a rustle, no dust cloud
     const k = Math.ceil(n / step);
     const mix = (v, d) => v / k * 0.45 + d * 0.55;
     this.dustPuff(cx, cy, Math.min(14, 2 + area / 4), [mix(cr, 0.7), mix(cg, 0.6), mix(cb, 0.47)]);
@@ -483,10 +491,14 @@ export class Game {
   }
 
   // ---------------------------------------------------------------- simulation
+  // Chunks whose entities are simulated and drawn: at least 3 either side of
+  // the camera, and every chunk an entity seen on screen can belong to (the
+  // view plus how far drones roam from home, DRONE_LEASH, plus overshoot).
   activeChunks() {
-    const c = Math.floor(this.cam[0] / CW);
+    const c = Math.floor(this.cam[0] / CW), reach = (this.r?.half?.[0] || 0) + DRONE_LEASH + 30;
+    const a = Math.min(c - 3, Math.floor((this.cam[0] - reach) / CW)), b = Math.max(c + 3, Math.floor((this.cam[0] + reach) / CW));
     const out = [];
-    for (let i = c - 3; i <= c + 3; i++) out.push(i);
+    for (let i = a; i <= b; i++) out.push(i);
     return out;
   }
   *activeEnts() {
@@ -549,6 +561,7 @@ export class Game {
         p.x += p.vx * h; p.y += p.vy * h;
         if (p.y > WH + 900) { alive = false; break; }
         if (w.solid(p.x, p.y)) { this.impactTerrain(p); alive = false; break; }
+        if (p.k === 'b' && isVeg(w.get(p.x, p.y)) && this.vegHit(p, w.get(p.x, p.y))) { alive = false; break; }
         if (isBase(p.k)) { // proximity fuse; bursts (harmlessly to friendlies) on any building
           if (this.structAt(p.x, p.y)) { this.explode(p.x, p.y, BURST[p.k], p.auth, true); alive = false; break; }
           for (const e of this.activeEnts()) {
@@ -595,6 +608,21 @@ export class Game {
     if (p.k === 's') { this.explode(p.x, p.y, 1.2, p.auth, false, true); return; }
     const own = FRIENDLY[p.k] && st.type !== 'prison';
     if (p.auth) this.hitEntity(st, p.x, p.y, own ? 0 : p.dmg, own ? 0 : 1.3, [p.vx, p.vy]);
+  }
+
+  // A bullet in a tree: leaves now and then clip it (it slows, a few leaves
+  // go); a trunk often stops it. Vegetation-only edits, so the ground
+  // beside a tree isn't chipped. Returns true when the bullet stops.
+  vegHit(p, m) {
+    if (m === MAT.LEAF) {
+      if (Math.random() > 0.08) return false;
+      if (p.auth) this.terrainDamage(p.x, p.y, 1, -1.2);
+      p.vx *= 0.85; p.vy *= 0.85;
+      return false;
+    }
+    if (Math.random() > 0.4) return false;
+    if (p.auth) this.terrainDamage(p.x, p.y, 1.3, -1.4);
+    return true;
   }
 
   impactTerrain(p) {

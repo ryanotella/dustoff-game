@@ -849,6 +849,63 @@ try {
   ok(dig.tunnel.through && !dig.tunnel.dead, 'civilian digs through a blocker with no headroom', JSON.stringify(dig.tunnel));
   ok(dig.eng.home && !dig.eng.dead, 'engineer digs out of a deep pit and gets home', JSON.stringify(dig.eng));
 
+  console.log('trees and bushes');
+  const veg = await a.evaluate(async () => {
+    const g = window.__game, w = g.world, me = g.me, { World, MAT, isVeg } = await import('/src/world.js');
+    let total = 0, inBase = 0;
+    for (let ci = -20; ci <= 20; ci++) { const v = w.vegetation(ci); total += v.length; if (w.baseIndexAt(ci) !== null) inBase += v.length; }
+    // a broadleaf tree with its crown well clear of the ground
+    let t = null;
+    for (let ci = 60; !t && ci < 160; ci++) if (!w.chunks.has(ci)) t = w.vegetation(ci).find((v) => v.kind === 'tree' && v.h > 15); // a chunk no earlier test touched
+    const g0 = w.heightAt(t.x) + 1, R = w.R;
+    const count = () => { let n = 0; for (let y = g0; y < g0 + t.h + t.w * 1.2; y += 1 / R) for (let x = t.x - t.w * 1.8; x <= t.x + t.w * 1.8; x += 1 / R) if (isVeg(w.get(x, y))) n++; return n; };
+    const trunk = w.get(t.x, g0 + 3), crownY = g0 + t.h + t.w * 0.25;
+    const solid = w.solid(t.x, g0 + 3) || w.solid(t.x, crownY);
+    const same = (() => { const o = new World(1234, w.terrain).chunk(Math.floor(t.x / 128)).data, c = w.chunk(Math.floor(t.x / 128)).data; return o.every((v, i) => v === c[i]); })();
+    // the heli body passes through the crown; the spinning rotor chops it
+    const n0 = count();
+    me.x = t.x; me.y = crownY - me.mask.h / 2 - 1; me.vx = me.vy = 0; me.rot = 0;
+    const through = me.collide(me.x, me.y, 0).n;
+    for (let i = 0; i < 30; i++) { me.x = t.x; me.y = crownY - me.mask.h / 2 - 1; me.vx = me.vy = 0; me.rotorSpeed = 34; me.chopVeg(1 / 60); me.chopT = 0; }
+    const n1 = count();
+    // a blast at the foot of the trunk fells it: the crown comes down
+    me.x = t.x + 200; me.y = g0 + 60;
+    g.explode(t.x, g0 + 1.5, 3, true);
+    const n2 = count();
+    return { total, inBase, trunk: trunk === MAT.WOOD, solid, same, through, n0, n1, n2 };
+  });
+  ok(veg.total > 40 && veg.inBase === 0, 'trees and bushes grow outside base chunks', JSON.stringify(veg));
+  ok(veg.trunk && !veg.solid && veg.through === 0, 'vegetation is not solid: the heli passes through', JSON.stringify(veg));
+  ok(veg.same, 'vegetation generates deterministically', JSON.stringify(veg));
+  ok(veg.n1 < veg.n0 * 0.95, 'rotor chops through a crown', JSON.stringify(veg));
+  ok(veg.n2 < veg.n1 * 0.4, 'a blast at the trunk fells the tree', JSON.stringify(veg));
+
+  console.log('drone leash');
+  const leash = await a.evaluate(async () => {
+    const g = window.__game, w = g.world, me = g.me, { DRONE_LEASH } = await import('/src/entities.js');
+    let ci = 5; while (!w.features(ci).some((f) => f.type === 'drone')) ci++;
+    const f = w.features(ci).find((f) => f.type === 'drone');
+    me.x = f.x; me.y = w.heightAt(f.x) + 80; g.cam = [me.x, me.y];
+    await new Promise((r) => setTimeout(r, 300));
+    const d = [...g.activeEnts()].find((e) => e.type === 'drone' && e.ci === ci);
+    // heli parked in range past the leash: the drone stops at its end
+    let maxOff = 0;
+    for (let i = 0; i < 60; i++) {
+      me.x = d.homeX + 300; me.y = d.y; me.vx = me.vy = 0; me.hp = me.maxHp; g.cam = [me.x, me.y];
+      await new Promise((r) => setTimeout(r, 50)); maxOff = Math.max(maxOff, Math.abs(d.x - d.homeX));
+    }
+    // wherever it can be, it's simulated and drawn once on screen
+    const half = g.r.half[0], edges = [];
+    for (const off of [-DRONE_LEASH - 30, DRONE_LEASH + 30]) for (const e of [-1, 1]) {
+      d.x = d.homeX + off; g.cam = [d.x - e * (half - 2), d.y];
+      edges.push([...g.activeEnts()].includes(d));
+    }
+    d.x = d.homeX; me.hp = me.maxHp;
+    return { maxOff: Math.round(maxOff), leash: DRONE_LEASH, edges };
+  });
+  ok(leash.maxOff > 100 && leash.maxOff <= leash.leash + 30, 'drones chase only as far as their leash', JSON.stringify(leash));
+  ok(leash.edges.every(Boolean), 'a drone on screen is always active (never invisible)', JSON.stringify(leash));
+
   console.log('hilly terrain');
   const hp = await page('hilly');
   await hp.goto(URL + `?seed=1234&autostart=1&res=${RES}&terrain=hilly`);
@@ -881,12 +938,20 @@ try {
     for (const gun of base.guns()) gun.repair(gun.maxHp);
     g.terrainDamage(base.f.x0 + 40, base.f.h - 1, 5, 3);
   });
-  await sleep(10000);
-  const mp = await Promise.all([p1, p2].map((p) => p.evaluate(() => {
+  // Engineers keep filling for a while and edits are in flight between clients,
+  // so wait for both to agree and hold still (slow CI renders a few fps).
+  const snapMp = () => Promise.all([p1, p2].map((p) => p.evaluate(() => {
     const g = window.__game, c = g.world.chunk(0);
     let h = 0; for (let i = 0; i < c.data.length; i++) if (c.data[i]) h = (h * 31 + i) >>> 0;
     return { h, damaged: g.world.damagedCells(0, 127, 200).length / 2, guns: g.ents.get('0:0').guns().map((x) => x.online) };
   })));
+  await sleep(10000);
+  let mp = await snapMp();
+  for (let t = 0, prev = ''; t < 30; t++) {
+    const key = mp.map((m) => m.h).join();
+    if (mp[0].h === mp[1].h && key === prev) break;
+    prev = key; await sleep(1000); mp = await snapMp();
+  }
   ok(mp[0].h === mp[1].h, 'terrain (damage + fills) identical on both clients', JSON.stringify(mp));
   ok(mp[0].guns.every(Boolean) && mp[1].guns.every(Boolean), 'artillery state replicated');
 } finally {

@@ -5,6 +5,7 @@ import { Net } from './net.js';
 import { CW, BASE_EVERY, airDensity } from './world.js';
 import { PLAYER_COLORS } from './sprites.js';
 import { setRes } from './res.js';
+import { clamp } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('c');
@@ -48,9 +49,9 @@ function readInput() {
 }
 
 // ---------------------------------------------------------------- menu
-$('server').value = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host || 'localhost:8080'}/ws`;
 // Multiplayer is gated behind ?mp=1 until it's ready.
 if (new URLSearchParams(location.search).has('mp')) $('mp').hidden = false;
+$('server').value = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host || 'localhost:8080'}/ws`;
 $('solo').onclick = () => {
   const q = new URLSearchParams(location.search);
   const seed = +q.get('seed') || Math.floor(Math.random() * 2 ** 31);
@@ -82,10 +83,13 @@ function start(opts) {
 
 // ---------------------------------------------------------------- HUD
 const mm = $('minimap'), mctx = mm.getContext('2d');
-let hudT = 0;
+let hudT = 0, helpT = 0;
 function hud(dt) {
   if (!game) return;
   $('hurt').style.opacity = game.hurtT > 0 ? 1 : 0;
+  // controls hint fades after a while so the speed readout has the bottom edge
+  helpT += dt;
+  $('help').style.opacity = paused || helpT < 20 ? '' : 0;
   hudT -= dt;
   if (hudT > 0) return;
   hudT = 0.1;
@@ -195,13 +199,35 @@ function hangarLabels() {
   for (const [id, el] of labels) if (!seen.has(id)) { el.remove(); labels.delete(id); }
 }
 
-// Edge markers, drawn faint every frame. Left edge: an altitude ladder pinned
-// to world heights (ticks every 10, labels every 50), dimming as the air thins,
-// with the lift ceiling in amber and a caret at the heli. Bottom edge: ticks
-// pinned to world x that stream past with speed, a bar from screen centre for
-// horizontal speed, and amber marks at the top speed reachable at this height.
+// Flight instruments, drawn every frame on the edges.
+// Left edge: an altitude ladder pinned to world heights (ticks every 10,
+// labels every 50) dimming as the air thins, the lift ceiling in amber, a
+// vertical-speed bar (ticks at the bump and damage landing speeds) and a boxed
+// ALT / VS readout that rides at the heli's height. Bottom edge: ticks pinned
+// to world x that stream past with speed, a bar from screen centre for
+// horizontal speed with a boxed readout at its tip, and amber marks at the top
+// speed reachable at this height. A faint flight-path marker shows where the
+// heli will be in FPM_T seconds; everything turns amber/red when the descent
+// can't be arrested before the ground.
 const marks = $('marks'), kctx = marks.getContext('2d');
 const LIFT_CEIL = 120 + 520 * Math.log(1.9); // where full collective only just hovers
+const LAND_BUMP = 15, LAND_HURT = 36;        // landing speeds: Heli.move bounces / damages
+const VS_K = 2, VS_MAX = 140;                // vertical speed bar: px per unit/s, clamp
+const FPM_T = 0.6;
+const C_OK = '255,255,255', C_UP = '124,207,97', C_WARN = '255,209,102', C_BAD = '255,107,107';
+function readout(x, y, w, h, lines, rgb, align = 'left') {
+  kctx.fillStyle = 'rgba(10,12,14,0.62)';
+  kctx.strokeStyle = `rgba(${rgb},0.55)`;
+  kctx.lineWidth = 1;
+  kctx.beginPath(); kctx.roundRect(Math.round(x) + 0.5, Math.round(y) + 0.5, w, h, 3); kctx.fill(); kctx.stroke();
+  kctx.textAlign = align; kctx.textBaseline = 'middle';
+  const lh = h / lines.length;
+  lines.forEach(([txt, font, col], i) => {
+    kctx.font = font; kctx.fillStyle = col;
+    kctx.fillText(txt, align === 'center' ? x + w / 2 : align === 'right' ? x + w - 6 : x + 6, y + lh * (i + 0.5) + 0.5);
+  });
+  kctx.textAlign = 'left';
+}
 function edgeMarks() {
   const dpr = devicePixelRatio || 1, W = innerWidth, H = innerHeight;
   if (marks.width !== Math.round(W * dpr) || marks.height !== Math.round(H * dpr)) {
@@ -214,50 +240,104 @@ function edgeMarks() {
   const r = game.r;
   const scrY = (wy) => (1 - ((wy - r.cam[1]) / r.half[1] + 1) / 2) * H;
   const scrX = (wx) => ((wx - r.cam[0]) / r.half[0] + 1) / 2 * W;
+  const ppu = H / (2 * r.half[1]); // screen px per world unit
   const panel = document.querySelector('.panel.tl').getBoundingClientRect().bottom + 6;
-  kctx.font = '10px ui-monospace, Menlo, monospace';
+  const small = '10px ui-monospace, Menlo, monospace';
+  kctx.font = small;
   kctx.textBaseline = 'middle';
 
+  // descent state: amber when landing would bump, red when it would hurt,
+  // but only if the ground is closer than it takes to stop
+  const alt = me.alt || 0, sink = -me.vy;
+  const tooClose = !me.grounded && alt < me.stopDistance() * 1.15 + 3;
+  const vsRgb = sink > LAND_HURT && tooClose ? C_BAD : sink > LAND_BUMP && tooClose ? C_WARN : me.vy > 2 ? C_UP : C_OK;
+  const thin = me.y > LIFT_CEIL;
+
   // altitude ladder: zero is the ground under the heli, so labels match ALT
-  const g0 = me.y - (me.alt || 0);
+  const g0 = me.y - alt;
   const top = r.cam[1] + r.half[1] - g0, bot = r.cam[1] - r.half[1] - g0;
   const hy = scrY(me.y);
+  const boxH = 32, boxY = clamp(hy - boxH / 2, panel, H - boxH - 6), boxX = 16, boxW = 62;
   for (let a = Math.max(0, Math.ceil(bot / 10) * 10); a <= top; a += 10) {
     const sy = scrY(g0 + a), major = a % 50 === 0;
-    const op = (major ? 0.32 : 0.18) * (0.35 + 0.65 * airDensity(g0 + a));
+    const op = (major ? 0.38 : 0.2) * (0.35 + 0.65 * airDensity(g0 + a));
     kctx.fillStyle = `rgba(255,255,255,${op})`;
     kctx.fillRect(0, sy - 0.5, major ? 10 : 5, 1);
-    if (major && sy > panel && sy < H - 20 && Math.abs(sy - hy) > 10) kctx.fillText(String(a), 13, sy);
+    if (major && sy > panel && sy < H - 20 && (sy < boxY - 6 || sy > boxY + boxH + 6)) kctx.fillText(String(a), 13, sy);
   }
   const cy = scrY(LIFT_CEIL);
   if (cy > 0 && cy < H) {
-    kctx.fillStyle = 'rgba(255,209,102,0.35)';
+    kctx.fillStyle = 'rgba(255,209,102,0.45)';
     kctx.fillRect(0, cy - 0.5, 16, 1);
-    if (cy > panel && Math.abs(cy - hy) > 10) kctx.fillText('THIN', 19, cy);
+    if (cy > panel && (cy < boxY - 6 || cy > boxY + boxH + 6)) kctx.fillText('THIN', 19, cy);
   }
-  kctx.fillStyle = 'rgba(255,255,255,0.55)';
-  kctx.beginPath(); kctx.moveTo(1, hy); kctx.lineTo(7, hy - 4); kctx.lineTo(7, hy + 4); kctx.fill();
-  if (hy > panel) kctx.fillText(`${Math.round(me.alt || 0)}`, 10, hy);
+  // ground under the heli: a solid line on the ladder when it's on screen
+  const gy = scrY(g0);
+  if (gy < H) { kctx.fillStyle = 'rgba(255,255,255,0.4)'; kctx.fillRect(0, gy - 1, 14, 2); }
+
+  // vertical speed bar beside the readout, from the heli's height
+  const vx0 = boxX + boxW + 6, vmid = boxY + boxH / 2;
+  kctx.fillStyle = 'rgba(255,255,255,0.12)';
+  kctx.fillRect(vx0, vmid - VS_MAX, 1, VS_MAX * 2);
+  for (const [s, c] of [[LAND_BUMP, C_WARN], [LAND_HURT, C_BAD]]) {
+    kctx.fillStyle = `rgba(${c},0.45)`;
+    kctx.fillRect(vx0 - 2, vmid + s * VS_K - 0.5, 5, 1);
+  }
+  kctx.fillStyle = 'rgba(255,255,255,0.3)';
+  kctx.fillRect(vx0 - 3, vmid - 0.5, 7, 1);
+  const vb = clamp(-me.vy * VS_K, -VS_MAX, VS_MAX);
+  kctx.fillStyle = `rgba(${vsRgb},0.8)`;
+  kctx.fillRect(vx0 - 1, Math.min(vmid, vmid + vb), 3, Math.abs(vb));
+  // caret from the box to the heli's true height (when the box is clamped)
+  kctx.fillStyle = `rgba(${thin ? C_WARN : C_OK},0.7)`;
+  kctx.beginPath(); kctx.moveTo(boxX - 1, clamp(hy, boxY + 4, boxY + boxH - 4)); kctx.lineTo(boxX - 6, clamp(hy, boxY + 4, boxY + boxH - 4) - 4);
+  kctx.lineTo(boxX - 6, clamp(hy, boxY + 4, boxY + boxH - 4) + 4); kctx.fill();
+  const vsTxt = Math.abs(me.vy) < 0.5 ? 'VS  0' : `VS ${me.vy > 0 ? '▲' : '▼'}${Math.round(Math.abs(me.vy))}`;
+  readout(boxX, boxY, boxW, boxH, [
+    [`${Math.round(alt)}m`, 'bold 14px ui-monospace, Menlo, monospace', thin ? `rgb(${C_WARN})` : '#fff'],
+    [vsTxt, small, `rgb(${vsRgb})`],
+  ], vsRgb === C_OK || vsRgb === C_UP ? (thin ? C_WARN : C_OK) : vsRgb);
+  if (vsRgb === C_BAD || vsRgb === C_WARN) {
+    kctx.font = 'bold 11px ui-monospace, Menlo, monospace';
+    kctx.fillStyle = `rgba(${vsRgb},${vsRgb === C_BAD ? 0.6 + 0.4 * Math.sin(performance.now() / 70) : 0.9})`;
+    kctx.fillText('SINK RATE', vx0 + 8, vmid);
+  }
+
+  // flight-path marker: where the heli will be in FPM_T s at this velocity
+  const sp = Math.hypot(me.vx, me.vy);
+  if (sp > 4) {
+    const hx = scrX(me.x), lead = Math.min(sp * FPM_T, 90);
+    const ux = me.vx / sp, uy = -me.vy / sp;
+    const px = hx + ux * lead * ppu, py = hy + uy * lead * ppu, r0 = 26 * ppu;
+    kctx.strokeStyle = `rgba(${vsRgb === C_OK || vsRgb === C_UP ? C_OK : vsRgb},0.35)`;
+    kctx.lineWidth = 1.25;
+    if (lead * ppu > r0 + 8) {
+      kctx.beginPath(); kctx.moveTo(hx + ux * r0, hy + uy * r0); kctx.lineTo(px - ux * 5, py - uy * 5); kctx.stroke();
+    }
+    kctx.beginPath(); kctx.arc(px, py, 4, 0, Math.PI * 2); kctx.stroke();
+  }
 
   // speed tape
+  kctx.font = small;
   const left = r.cam[0] - r.half[0], right = r.cam[0] + r.half[0];
   for (let x = Math.ceil(left / 20) * 20; x <= right; x += 20) {
     const major = x % 100 === 0;
-    kctx.fillStyle = `rgba(255,255,255,${major ? 0.28 : 0.15})`;
+    kctx.fillStyle = `rgba(255,255,255,${major ? 0.3 : 0.16})`;
     kctx.fillRect(scrX(x) - 0.5, H - (major ? 8 : 4), 1, major ? 8 : 4);
   }
-  const k = W * 0.4 / 100, mid = W / 2;
-  const vmax = me.topSpeed() * k;
-  kctx.fillStyle = 'rgba(255,209,102,0.4)';
-  kctx.fillRect(mid - vmax - 0.5, H - 7, 1, 7); kctx.fillRect(mid + vmax - 0.5, H - 7, 1, 7);
-  const v = me.vx * k;
-  kctx.fillStyle = 'rgba(255,255,255,0.45)';
-  kctx.fillRect(Math.min(mid, mid + v), H - 2, Math.abs(v), 2);
-  kctx.fillRect(mid - 0.5, H - 5, 1, 5);
-  kctx.textBaseline = 'bottom';
-  kctx.textAlign = v < 0 ? 'right' : 'left';
-  if (Math.abs(me.vx) > 1) kctx.fillText(`${Math.round(Math.abs(me.vx))}`, mid + v + (v < 0 ? -4 : 4), H - 2);
-  kctx.textAlign = 'left';
+  const k = W * 0.4 / 100, mid = W / 2, top1 = me.topSpeed();
+  const vmax = top1 * k;
+  kctx.fillStyle = 'rgba(255,209,102,0.55)';
+  kctx.fillRect(mid - vmax - 1, H - 9, 2, 9); kctx.fillRect(mid + vmax - 1, H - 9, 2, 9);
+  const v = clamp(me.vx * k, -mid + 40, mid - 40);
+  const hRgb = Math.abs(me.vx) > top1 * 0.92 ? C_WARN : C_OK;
+  kctx.fillStyle = `rgba(${hRgb},0.7)`;
+  kctx.fillRect(Math.min(mid, mid + v), H - 4, Math.abs(v), 4);
+  kctx.fillStyle = 'rgba(255,255,255,0.5)';
+  kctx.fillRect(mid - 0.5, H - 8, 1, 8);
+  const hTxt = Math.abs(me.vx) < 0.5 ? '0' : `${me.vx < 0 ? '◀ ' : ''}${Math.round(Math.abs(me.vx))}${me.vx > 0 ? ' ▶' : ''}`;
+  const sw = 64, sx0 = clamp(mid + v - sw / 2, 4, W - sw - 4);
+  readout(sx0, H - 30, sw, 20, [[hTxt, 'bold 12px ui-monospace, Menlo, monospace', `rgb(${hRgb})`]], hRgb, 'center');
 }
 
 // ---------------------------------------------------------------- loop

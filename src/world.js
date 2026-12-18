@@ -31,8 +31,12 @@ function baseNear(c, g) {
 // 1 at and below y=120, about 0.53 near y=450 (a heli's practical ceiling).
 export const airDensity = (y) => Math.exp(-Math.max(0, y - 120) / 520);
 
-export const MAT = { EMPTY: 0, DIRT: 1, ROCK: 2, BEDROCK: 3, CONCRETE: 4, GRASS: 5 };
-const HARDNESS = [0, 1, 3, 1e9, 6, 0.9];
+export const MAT = { EMPTY: 0, DIRT: 1, ROCK: 2, BEDROCK: 3, CONCRETE: 4, GRASS: 5, WOOD: 6, LEAF: 7 };
+// Vegetation (wood, leaf) is terrain cells that aren't solid: everything moves
+// through it, but it takes damage, replays and collapses like the rest.
+const HARDNESS = [0, 1, 3, 1e9, 6, 0.9, 0.5, 0.12];
+export const isVeg = (m) => m >= MAT.WOOD;
+const VEG_REACH = 26, VEG_TALL = 50; // widest crown half-width and tallest tree (units), for collapseVeg
 const OVERHANG = 3; // world units soil can stick out past its support before it crumbles
 
 // Debris colours per material (rgb 0..1)
@@ -43,6 +47,8 @@ export const MAT_COLOR = [
   [0.2, 0.2, 0.2],
   [0.62, 0.62, 0.58],
   [0.36, 0.50, 0.20],
+  [0.36, 0.25, 0.15],
+  [0.24, 0.42, 0.14],
 ];
 
 export class World {
@@ -137,6 +143,96 @@ export class World {
     return f;
   }
 
+  // Trees and bushes rooted in chunk ci (deterministic): clumped by noise into
+  // copses, kept off base chunks and clear of prisons/hatches. Each is
+  // { kind: 'tree'|'pine'|'bush', x, ...size }, drawn by plantVeg (which also
+  // draws ones from neighbouring chunks that reach across the edge).
+  vegetation(ci) {
+    this.vegCache ??= new Map();
+    let v = this.vegCache.get(ci);
+    if (v) return v;
+    v = [];
+    this.vegCache.set(ci, v);
+    if (this.baseIndexAt(ci) !== null) return v;
+    const r = rng(Math.floor(hash1(ci, this.seed + 4242) * 4294967296));
+    const x0 = ci * CW;
+    const blocked = this.features(ci).filter((f) => f.flat).map((f) => [f.x0 - 8, f.x1 + 8]);
+    const nearBase = (x, w) => (x - w < x0 && this.baseIndexAt(ci - 1) !== null) || (x + w >= x0 + CW && this.baseIndexAt(ci + 1) !== null);
+    const free = (x, w) => !nearBase(x, w) && blocked.every(([a, b]) => x + w < a || x - w > b);
+    const tries = 12;
+    for (let i = 0; i < tries; i++) {
+      const x = x0 + r() * CW;
+      const grove = noise2(x / 90, 3.7, this.seed + 61); // copses and clearings
+      const roll = r(), kind = r() < 0.35 ? 'pine' : 'tree';
+      if (roll < grove * 0.75 - 0.1) {
+        const t = kind === 'pine'
+          ? { kind, x, trunk: 1.5 + r() * 1, h: 14 + r() * 14, w: 7 + r() * 4 }
+          : { kind, x, trunk: 2 + r() * 1.5, h: 12 + r() * 12, w: 8 + r() * 6, s: r() };
+        if (free(x, t.w + 1)) v.push(t);
+      } else if (roll < grove * 0.9 + 0.15) {
+        const b = { kind: 'bush', x, w: 2.5 + r() * 3.5, s: r() };
+        if (free(x, b.w * 1.8)) v.push(b);
+      }
+    }
+    return v;
+  }
+
+  // Draw vegetation into a freshly generated chunk (only into empty cells, so
+  // it never displaces ground). Roots sit on the ground cell under each column.
+  plantVeg(ci, data) {
+    const R = this.R, CC = CW * R, HC = WH * R, q = 1 / R, s = this.seed;
+    const put = (x, y, m) => {
+      const lx = Math.floor(x * R) - ci * CC, cy = Math.floor(y * R);
+      if (lx < 0 || lx >= CC || cy < 0 || cy >= HC) return;
+      const i = cy * CC + lx;
+      if (!data[i] || (m === MAT.WOOD && data[i] === MAT.LEAF)) data[i] = m;
+    };
+    const ground = (x) => this.heightAt(x) + 1; // generate fills y < heightAt + 1
+    // a ragged blob of leaves: denser in the middle, sparse at the rim
+    const blob = (cx, cy, rx, ry, seed) => {
+      for (let y = cy - ry; y <= cy + ry; y += q) for (let x = cx - rx; x <= cx + rx; x += q) {
+        const d = Math.hypot((x - cx) / rx, (y - cy) / ry);
+        if (d > 1) continue;
+        const wob = noise2(x / 3, y / 3, seed) * 0.45;
+        if (d + wob * 0.6 < 0.82 || hash2(Math.floor(x * R), Math.floor(y * R), seed) > (d - 0.55) * 2.2) put(x, y, MAT.LEAF);
+      }
+    };
+    for (const c of [ci - 1, ci, ci + 1]) for (const [k, t] of this.vegetation(c).entries()) {
+      const sd = s + c * 97 + k * 13;
+      if (t.kind === 'bush') {
+        const g = ground(t.x);
+        blob(t.x, g + t.w * 0.45, t.w, t.w * 0.7, sd);
+        if (t.s > 0.4) blob(t.x + t.w * 0.8, g + t.w * 0.3, t.w * 0.6, t.w * 0.5, sd + 1);
+        continue;
+      }
+      // trunk from the ground (lowest root column) up
+      const g = Math.min(ground(t.x - t.trunk / 2), ground(t.x + t.trunk / 2)) - q;
+      const top = g + t.h;
+      for (let x = t.x - t.trunk / 2; x < t.x + t.trunk / 2; x += q) for (let y = g; y < top; y += q) put(x, y, MAT.WOOD);
+      if (t.kind === 'pine') {
+        // stacked tiers narrowing to a point
+        for (let y = g + t.h * 0.3; y < top + t.w * 0.9; y += q) {
+          const f = (y - g - t.h * 0.3) / (t.h * 0.7 + t.w * 0.9);
+          const tier = 1 - ((y - g) % 4.5) / 4.5 * 0.35;
+          const hw = t.w * (1 - f) * tier;
+          for (let x = t.x - hw; x <= t.x + hw; x += q) {
+            if (Math.abs(x - t.x) > hw - q && hash2(Math.floor(x * R), Math.floor(y * R), sd) < 0.5) continue;
+            put(x, y, MAT.LEAF);
+          }
+        }
+      } else {
+        // a couple of branches, then a crown of overlapping blobs
+        for (const side of [-1, 1]) {
+          const by = g + t.h * (0.55 + 0.2 * (side > 0 ? t.s : 1 - t.s));
+          for (let d = 0; d < t.w * 0.55; d += q) put(t.x + side * (t.trunk / 2 + d), by + d * 0.6, MAT.WOOD);
+        }
+        blob(t.x, top + t.w * 0.25, t.w, t.w * 0.7, sd);
+        blob(t.x - t.w * 0.6, top - t.w * 0.15, t.w * 0.6, t.w * 0.5, sd + 1);
+        blob(t.x + t.w * 0.6, top - t.w * 0.1 + t.s, t.w * 0.65, t.w * 0.5, sd + 2);
+      }
+    }
+  }
+
   heightAt(x) {
     const ci = Math.floor(x / CW);
     let h = this.rawHeight(x);
@@ -213,6 +309,7 @@ export class World {
       else if (f.type === 'gun') slab(f.x0, f.x1, f.h - 2, f.h);
       else if (f.type === 'hatch') slab(f.x0 - 1, f.x1, f.h - 2, f.h);
     }
+    this.plantVeg(ci, data);
     // orig: the generated state, so base engineers know what to rebuild
     return { ci, data, orig: data.slice(), bg, dirty: true, tex: null, bgTex: null };
   }
@@ -232,12 +329,14 @@ export class World {
     return c.data[i];
   }
 
-  solid(x, y) { return this.get(x, y) !== MAT.EMPTY; }
+  solid(x, y) { const m = this.get(x, y); return m !== MAT.EMPTY && m < MAT.WOOD; }
 
   // Remove cells around (cx,cy) (world units). Deterministic for a given seed
   // and prior state. onRemove gets [x, y, mat] per cell (cell corner, world).
+  // A negative power hits vegetation only (bullets through leaves, rotors).
   damage(cx, cy, r, power, seed) {
-    const removed = [], R = this.R, q = 1 / R;
+    const removed = [], R = this.R, q = 1 / R, vegOnly = power < 0;
+    power = Math.abs(power);
     const x0 = Math.floor((cx - r) * R), x1 = Math.ceil((cx + r) * R);
     const y0 = Math.max(0, Math.floor((cy - r) * R)), y1 = Math.min(WH * R - 1, Math.ceil((cy + r) * R));
     for (let y = y0; y <= y1; y++) {
@@ -247,7 +346,7 @@ export class World {
         if (d > r) continue;
         const [c, i] = this._cell(x * q, y * q);
         const m = c.data[i];
-        if (m === MAT.EMPTY || m === MAT.BEDROCK) continue;
+        if (m === MAT.EMPTY || m === MAT.BEDROCK || vegOnly && !isVeg(m)) continue;
         const p = (power * (0.35 + (1 - d / r))) / HARDNESS[m];
         if (hash2(x, y, seed) < p) {
           c.data[i] = MAT.EMPTY; c.dirty = true;
@@ -287,10 +386,10 @@ export class World {
     for (let y = 1; y < bh - 1; y++) {
       const row = y * bw;
       for (let x = 0; x < bw;) {
-        if (!mat[row + x]) { x++; continue; }
+        if (!mat[row + x] || isVeg(mat[row + x])) { x++; continue; }
         let x2 = x;
-        while (x2 < bw && mat[row + x2]) x2++;
-        const held = (i) => mat[i - bw] !== 0 || !soft(mat[i]);
+        while (x2 < bw && mat[row + x2] && !isVeg(mat[row + x2])) x2++;
+        const held = (i) => (mat[i - bw] !== 0 && !isVeg(mat[i - bw])) || !soft(mat[i]);
         let last = x === 0 ? -1 : -1e9;
         for (let k = x; k < x2; k++) { if (held(row + k)) last = k; dist[k] = k - last; }
         last = x2 === bw ? bw : 1e9;
@@ -299,10 +398,10 @@ export class World {
         x = x2;
       }
     }
-    // 2) Islands
+    // 2) Islands (vegetation doesn't hold soil up)
     const stack = [], group = [];
     for (let start = 0; start < mat.length; start++) {
-      if (!mat[start] || seen[start]) continue;
+      if (!mat[start] || seen[start] || isVeg(mat[start])) continue;
       let anchored = false;
       stack.length = 0; group.length = 0;
       stack.push(start); seen[start] = 1;
@@ -310,13 +409,53 @@ export class World {
         const i = stack.pop(), x = i % bw, y = (i / bw) | 0;
         group.push(i);
         if (mat[i] === MAT.BEDROCK || x === 0 || x === bw - 1 || y === 0 || y === bh - 1) anchored = true;
-        if (x > 0 && mat[i - 1] && !seen[i - 1]) { seen[i - 1] = 1; stack.push(i - 1); }
-        if (x < bw - 1 && mat[i + 1] && !seen[i + 1]) { seen[i + 1] = 1; stack.push(i + 1); }
-        if (y > 0 && mat[i - bw] && !seen[i - bw]) { seen[i - bw] = 1; stack.push(i - bw); }
-        if (y < bh - 1 && mat[i + bw] && !seen[i + bw]) { seen[i + bw] = 1; stack.push(i + bw); }
+        for (const j of [x > 0 ? i - 1 : -1, x < bw - 1 ? i + 1 : -1, y > 0 ? i - bw : -1, y < bh - 1 ? i + bw : -1]) {
+          if (j < 0 || !mat[j] || isVeg(mat[j]) || seen[j]) continue;
+          seen[j] = 1; stack.push(j);
+        }
       }
       if (anchored) continue;
       for (const i of group) kill(i);
+    }
+    // only when this edit touched a plant or the ground right under one
+    for (let i = 0; i < removed.length; i += 3) {
+      if (isVeg(removed[i + 2]) || isVeg(this.get(removed[i], removed[i + 1] + q))) { this.collapseVeg(cx, cy, r, removed); break; }
+    }
+  }
+
+  // Trees and bushes stand while they touch ground: a cut trunk drops its
+  // crown. Own box, tall and wide enough to hold the largest tree whole
+  // (one touching the box edge is assumed to stand).
+  collapseVeg(cx, cy, r, removed) {
+    const R = this.R, q = 1 / R;
+    const x0 = Math.floor((cx - r - VEG_REACH) * R), x1 = Math.ceil((cx + r + VEG_REACH) * R);
+    const y0 = Math.max(0, Math.floor((cy - r - 10) * R)), y1 = Math.min(WH * R - 1, Math.ceil((cy + r + VEG_TALL) * R));
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    const mat = new Uint8Array(bw * bh), seen = new Uint8Array(bw * bh);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) mat[y * bw + x] = this.get((x0 + x) * q, (y0 + y) * q);
+    const stack = [], group = [];
+    for (let start = 0; start < mat.length; start++) {
+      if (!isVeg(mat[start]) || seen[start]) continue;
+      let anchored = false;
+      stack.length = 0; group.length = 0;
+      stack.push(start); seen[start] = 1;
+      while (stack.length) {
+        const i = stack.pop(), x = i % bw, y = (i / bw) | 0;
+        group.push(i);
+        if (x === 0 || x === bw - 1 || y === 0 || y === bh - 1) anchored = true;
+        for (const j of [x > 0 ? i - 1 : -1, x < bw - 1 ? i + 1 : -1, y > 0 ? i - bw : -1, y < bh - 1 ? i + bw : -1]) {
+          if (j < 0 || !mat[j]) continue;
+          if (!isVeg(mat[j])) { anchored = true; continue; } // resting on ground
+          if (!seen[j]) { seen[j] = 1; stack.push(j); }
+        }
+      }
+      if (anchored) continue;
+      for (const i of group) {
+        const wx = (x0 + i % bw) * q, wy = (y0 + ((i / bw) | 0)) * q;
+        const [c, k] = this._cell(wx, wy);
+        removed.push(wx, wy, mat[i]);
+        c.data[k] = MAT.EMPTY; c.dirty = true;
+      }
     }
   }
 

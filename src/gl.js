@@ -42,6 +42,7 @@ int mat(ivec2 c) {
   c.x = clamp(c.x, 0, int(u_tsize.x) - 1); // neighbour chunks: assume continuation
   return int(texelFetch(u_tex, c, 0).r * 255.0 + 0.5);
 }
+bool air(int m) { return m == 0 || m >= 6; } // vegetation reads as open air to the ground's shading
 void main() {
   ivec2 c = min(ivec2(floor(v_uv * u_tsize)), ivec2(u_tsize) - 1);
   int m = mat(c);
@@ -55,15 +56,35 @@ void main() {
     return;
   }
   vec3 col;
+  if (m == 6) { // bark: vertical streaks, darker on the shaded side
+    float st = h(vec2(float(c.x), floor(float(c.y) / 3.0)) + 3.0);
+    col = mix(vec3(0.24, 0.16, 0.1), vec3(0.36, 0.25, 0.15), st) * (0.9 + 0.15 * n);
+    if (mat(c + ivec2(1, 0)) != 6) col *= 0.78;
+    col *= mix(0.6, 1.0, clamp(wc.y / 110.0, 0.0, 1.0));
+    o = vec4(col, 1.0);
+    return;
+  }
+  if (m == 7) { // leaves: clumpy mottling, lit from above, shaded underneath
+    float cl = h(floor(wc / 1.7) + 19.0);
+    col = mix(vec3(0.14, 0.3, 0.1), vec3(0.27, 0.45, 0.15), cl) * (0.8 + 0.35 * n);
+    int above = int(mat(c + ivec2(0, 1)) != 7) + int(mat(c + ivec2(0, 2)) != 7);
+    int below = int(mat(c + ivec2(0, -1)) != 7);
+    col *= 1.0 + 0.16 * float(above);
+    if (below > 0) col *= 0.75;
+    if (mat(c + ivec2(1, 0)) != 7 || mat(c + ivec2(-1, 0)) != 7) col *= 0.9;
+    col *= mix(0.6, 1.0, clamp(wc.y / 110.0, 0.0, 1.0));
+    o = vec4(col, 1.0);
+    return;
+  }
   if (m == 1) col = mix(vec3(0.42, 0.29, 0.17), vec3(0.54, 0.38, 0.22), n2) * (0.86 + 0.26 * n);
   else if (m == 2) col = mix(vec3(0.36, 0.35, 0.35), vec3(0.52, 0.5, 0.47), n2) * (0.82 + 0.3 * n);
   else if (m == 3) col = vec3(0.17, 0.16, 0.18) * (0.8 + 0.4 * n);
   else if (m == 4) col = vec3(0.6, 0.6, 0.56) * (0.9 + 0.14 * n) * (int(floor(wc.y)) % 4 == 0 && fract(wc.y) * u_res < 1.0 ? 0.85 : 1.0);
   else col = mix(vec3(0.3, 0.46, 0.17), vec3(0.42, 0.56, 0.22), n2) * (0.85 + 0.3 * n);
   // crater/cave edges: darken cells that border air (except straight up)
-  int e = int(mat(c + ivec2(1, 0)) == 0) + int(mat(c + ivec2(-1, 0)) == 0) + int(mat(c + ivec2(0, -1)) == 0);
+  int e = int(air(mat(c + ivec2(1, 0)))) + int(air(mat(c + ivec2(-1, 0)))) + int(air(mat(c + ivec2(0, -1))));
   if (m != 5 && e > 0) col *= 0.72;
-  if (m != 5 && mat(c + ivec2(0, 1)) == 0) col *= 1.15;
+  if (m != 5 && air(mat(c + ivec2(0, 1)))) col *= 1.15;
   col *= mix(0.5, 1.0, clamp(wc.y / 110.0, 0.0, 1.0));
   o = vec4(col, 1.0);
 }`;

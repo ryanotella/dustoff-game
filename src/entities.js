@@ -89,7 +89,8 @@ export class Heli extends Ent {
   }
 
   respawn(base) {
-    this.x = base.x + 16; this.y = base.y + 12; // tail clear of the hangar
+    // pad centre, nudged away from the hangar so the airframe clears it
+    this.x = (base.padX0 + base.padX1) / 2 - base.side; this.y = base.y + 12;
     this.vx = this.vy = 0; this.rot = 0; this.hp = this.maxHp;
     this.dead = false; this.crashed = false; this.passengers = 0; this.lift = GRAV;
     this.mask.reset();
@@ -941,7 +942,7 @@ export class Civ extends Ent {
     if (this.wanderX === null) {
       this.wanderT -= dt;
       if (this.wanderT <= 0) {
-        const b = this.g.world.nearestBase(this.homeX), door = b.x0 + 18;
+        const b = this.g.world.nearestBase(this.homeX), door = b.door;
         const toward = sign(door - this.homeX);
         this.wanderX = this.homeX + (this.rnd() * 2 - 1) * WANDER + toward * Math.min(WANDER_DRIFT, Math.abs(door - this.homeX));
         this.wanderBase = sign(this.wanderX - this.x) === toward;
@@ -1082,7 +1083,7 @@ export class Base extends Ent {
     super(g, id, ci, 'base');
     this.f = f;
     this.mask = makeHangarMask();
-    this.x = f.x0 + 18; this.y = f.h + 1 + this.mask.h / 2;
+    this.x = f.door; this.y = f.h + 1 + this.mask.h / 2;
     this.radius = 18; this.solid = true;
     this.index = g.world.baseIndexAt(ci);
     this.idle = this.index === 0 ? 2 : 0; // engineers in the hangar
@@ -1146,11 +1147,11 @@ export class Base extends Ent {
     const f = this.f;
     this.drawMask(r);
     // pad markings
-    const px0 = f.x0 + 34, px1 = f.x1 - 4, cx = (px0 + px1) / 2, y = f.h + 0.5;
+    const px0 = f.padX0, px1 = f.padX1, cx = (px0 + px1) / 2, y = f.h + 0.5;
     for (let x = px0 + 2; x < px1; x += 8) r.drawRect(x + 2, y, 4, 1, 0, [0.95, 0.85, 0.3, 1]);
     r.drawRect(cx, y, 8, 1, 0, [1, 1, 1, 1]);
     // flag pole
-    const fx = f.x1 - 2;
+    const fx = f.flagX;
     r.drawRect(fx, y + 14, 0.8, 28, 0, [0.3, 0.3, 0.3, 1]);
     const wave = Math.sin(performance.now() / 300) * 0.08;
     r.drawRect(fx + 4.5, y + 25, 8, 5, wave, [0.85, 0.85, 0.82, 1]);

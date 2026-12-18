@@ -27,6 +27,20 @@ function baseNear(c, g) {
   return n;
 }
 
+// Base layout along its flat [x0, x1] (88 wide): the 34-wide hangar sits at one
+// end (side -1 left, +1 right), the concrete pad and its markings run to the
+// other, the flag stands at the pad's far end.
+function baseLayout(f) {
+  const l = f.side < 0;
+  f.door = l ? f.x0 + 18 : f.x1 - 18;                // hangar centre / door
+  f.padX0 = l ? f.x0 + 34 : f.x0 + 4;
+  f.padX1 = l ? f.x1 - 4 : f.x1 - 34;
+  f.slabX0 = l ? f.x0 + 30 : f.x0;
+  f.slabX1 = l ? f.x1 : f.x1 - 30;
+  f.flagX = l ? f.x1 - 2 : f.x0 + 2;
+  return f;
+}
+
 // No hard ceiling: air thins with altitude so rotors and drones lose lift.
 // 1 at and below y=120, about 0.53 near y=450 (a heli's practical ceiling).
 export const airDensity = (y) => Math.exp(-Math.max(0, y - 120) / 520);
@@ -105,7 +119,9 @@ export class World {
       return null;
     };
     if (this.baseIndexAt(ci) !== null) {
-      f.push({ type: 'base', x0: x0 + 20, x1: x0 + 108, flat: true });
+      // the hangar stands at either end of the pad (seeded per base)
+      const side = hash1(ci, this.seed + 77) < 0.5 ? -1 : 1;
+      f.push(baseLayout({ type: 'base', x0: x0 + 20, x1: x0 + 108, flat: true, side }));
       // two artillery emplacements flanking the base, built by its engineers
       f.push({ type: 'gun', x0: x0 + 4, x1: x0 + 16, flat: true, slot: 0 });
       f.push({ type: 'gun', x0: x0 + 112, x1: x0 + 124, flat: true, slot: 1 });
@@ -250,7 +266,7 @@ export class World {
   baseCenter(baseIndex) {
     const ci = this.baseChunk(baseIndex);
     const f = this.features(ci)[0];
-    return { x: (f.x0 + f.x1) / 2, y: f.h + 1, x0: f.x0, x1: f.x1, padX0: f.x0 + 34, padX1: f.x1 - 4 };
+    return { x: (f.x0 + f.x1) / 2, y: f.h + 1, x0: f.x0, x1: f.x1, side: f.side, door: f.door, padX0: f.padX0, padX1: f.padX1 };
   }
 
   nearestBase(x) {
@@ -304,7 +320,7 @@ export class World {
       }
     };
     for (const f of this.features(ci)) {
-      if (f.type === 'base') slab(f.x0 + 30, f.x1, f.h - 3, f.h);
+      if (f.type === 'base') slab(f.slabX0, f.slabX1, f.h - 3, f.h);
       else if (f.type === 'prison') slab(f.x0 - 2, f.x1 + 2, f.h - 2, f.h);
       else if (f.type === 'gun') slab(f.x0, f.x1, f.h - 2, f.h);
       else if (f.type === 'hatch') slab(f.x0 - 1, f.x1, f.h - 2, f.h);

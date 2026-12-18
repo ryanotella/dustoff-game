@@ -198,7 +198,7 @@ export class Game {
     this.stats.rescued++;
     this.sound.blip(false);
     const c = new Civ(this, 'home' + Math.random(), 0, heli.x, heli.skidY + 0.1, randInt() % 4);
-    c.state = Civ.STATE.HOME; c.targetX = base.x0 + 18; c.baseIndex = base.index;
+    c.state = Civ.STATE.HOME; c.targetX = base.door; c.baseIndex = base.index;
     this.homeCivs.push(c);
     if (heli.passengers === 0) this.msg(`${this.stats.rescued} RESCUED`, '#9be564');
   }
@@ -210,7 +210,7 @@ export class Game {
     c.state = Civ.STATE.PARA; c.paraT = 0; c.chute = 0;
     c.vx = heli.vx * 0.6; c.vy = Math.min(0, heli.vy);
     c.landX = (base.padX0 + base.padX1) / 2 + (Math.random() - 0.5) * 16;
-    c.targetX = base.x0 + 18; c.baseIndex = base.index;
+    c.targetX = base.door; c.baseIndex = base.index;
     this.homeCivs.push(c);
     if (heli.passengers === 0) this.msg(`${this.stats.rescued} RESCUED`, '#9be564');
   }
@@ -225,7 +225,7 @@ export class Game {
   }
   // Hangar door a free civilian can walk to on their own
   hangarNear(x, y) {
-    const b = this.world.nearestBase(x), door = b.x0 + 18;
+    const b = this.world.nearestBase(x), door = b.door;
     return Math.abs(door - x) < 160 && Math.abs(b.y - y) < 40 ? { x: door, index: b.index } : null;
   }
   civShelter(civ, index) {

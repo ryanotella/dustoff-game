@@ -52,7 +52,7 @@ try {
 
   console.log('landing');
   // drop from 25 above the pad with the collective down, then measure rest stability
-  await a.evaluate(() => { const g = window.__game, b = g.world.baseCenter(0); g.me.x = b.x + 20; g.me.y = b.y + 30; g.me.vx = 0; g.me.vy = 0; g.me.rot = 0; g.cam[1] = g.me.y; });
+  await a.evaluate(() => { const g = window.__game, b = g.world.baseCenter(0); g.me.x = (b.padX0 + b.padX1) / 2 - 3 * b.side; g.me.y = b.y + 30; g.me.vx = 0; g.me.vy = 0; g.me.rot = 0; g.cam[1] = g.me.y; });
   await sleep(100);
   const p0 = await toScreen(a, (await a.evaluate(() => window.__game.me.x)) + 150, await a.evaluate(() => window.__game.me.y - 10));
   await a.mouse.move(p0[0], p0[1]);
@@ -187,7 +187,7 @@ try {
   console.log('engineers');
   await a.evaluate(() => {
     const g = window.__game, b = g.world.baseCenter(0);
-    g.me.x = b.x + 16; g.me.y = b.y + 14; g.me.vx = g.me.vy = 0; g.me.rot = 0; g.me.passengers = 3; g.me.hp = g.me.maxHp;
+    g.me.x = (b.padX0 + b.padX1) / 2 - b.side; g.me.y = b.y + 14; g.me.vx = g.me.vy = 0; g.me.rot = 0; g.me.passengers = 3; g.me.hp = g.me.maxHp;
     g.cam[0] = g.me.x; g.cam[1] = g.me.y;
   });
   await a.keyboard.down('KeyS'); await sleep(1500); await a.keyboard.up('KeyS');
@@ -205,7 +205,7 @@ try {
   const dmg = await a.evaluate(() => {
     const g = window.__game, base = g.ents.get('0:0');
     for (const gun of base.guns()) gun.repair(gun.maxHp);
-    const x = base.f.x0 + 30, y = base.f.h - 2;
+    const x = base.f.side < 0 ? base.f.slabX0 : base.f.slabX1 - 9, y = base.f.h - 2; // inner pad edge
     for (let i = 0; i < 4; i++) g.terrainDamage(x + i * 3, y, 4, 3);
     return g.world.damagedCells(0, 127, 200).length / 2;
   });
@@ -324,11 +324,11 @@ try {
   console.log('doors at head height');
   const door = await a.evaluate(async () => {
     const g = window.__game, me = g.me, w = g.world, { Civ } = await import('/src/entities.js');
-    // flat open ground with no buildings around (base pad, right of the hangar)
-    const b = g.ents.get('0:0'), x = b.f.x0 + 64;
+    // flat open ground with no buildings around (the base pad, beside the hangar)
+    const b = g.ents.get('0:0'), x = (b.f.padX0 + b.f.padX1) / 2 - 5 * b.f.side;
     me.x = x; me.passengers = 0; me.rot = 0; me.vx = me.vy = 0; me.dead = false; me.hp = me.maxHp;
     const gy = w.groundBelow(x, w.heightAt(x) + 5, 6, 20);
-    const c = new Civ(g, 'doorciv', 0, x + 10, gy, 0);
+    const c = new Civ(g, 'doorciv', 0, x - 10 * b.f.side, gy, 0); // away from the hangar
     c.state = Civ.STATE.IDLE; g.addEnt(c);
     let open = false;
     for (let i = 0; i < 300; i++) {
@@ -346,14 +346,15 @@ try {
     const g = window.__game, me = g.me, w = g.world;
     const b = w.nearestBase(0), base = g.ents.get('0:0'), padC = (b.padX0 + b.padX1) / 2;
     g.gameOver = false; g.lives = 3; me.dead = false; me.hp = me.maxHp; me.rot = 0; me.vx = me.vy = 0;
-    const hold = (alt, n, input) => { for (let i = 0; i < n; i++) {
-      me.x = padC + 60; me.y = w.heightAt(me.x) + me.mask.h / 2 + alt; me.vx = me.vy = 0;
+    // the stick jumps from 50 out, past the pad's open end (the hangar is at the other)
+    const hold = (alt, n, input, x = padC - 50 * b.side) => { for (let i = 0; i < n; i++) {
+      me.x = x; me.y = w.heightAt(me.x) + me.mask.h / 2 + alt; me.vx = me.vy = 0;
       g.cam[0] = me.x; g.cam[1] = me.y; g.update(1 / 60, { sx: innerWidth * 0.75, sy: innerHeight / 2, ...input });
     } };
     g.homeCivs.length = 0; // unloaded civilians from earlier tests still walking in
     // too low: nobody jumps
     me.passengers = 2; g.toasts.length = 0;
-    hold(8, 30, { drop: true });
+    hold(8, 30, { drop: true }, padC); // over the pad: clear of the guns, which would lift the skids
     const low = { passengers: me.passengers, toast: g.toasts.map((t) => t.text) };
     // at height: a stick of three
     hold(45, 10, {});
@@ -563,7 +564,9 @@ try {
   const shel = await a.evaluate(async () => {
     const g = window.__game, { Civ } = await import('/src/entities.js'), base = g.ents.get('0:0');
     g.me.x = 3 * 128; g.me.y = 200; // keep the heli out of the way
-    const civs0 = base.civs, r0 = g.stats.rescued, x = base.doorX + 70;
+    const civs0 = base.civs, r0 = g.stats.rescued, x = base.doorX - 70 * base.f.side; // across the pad from the hangar
+    // free civilians earlier tests left within walking range would shelter too
+    for (const e of [...g.ents.values()]) if (e.type === 'civ' && Math.abs(e.x - base.doorX) < 200) g.removeEnt(e);
     const c = new Civ(g, 'walker', 0, x, g.world.groundBelow(x, base.f.h + 5, 6, 30), 1);
     c.state = Civ.STATE.IDLE; g.addEnt(c);
     for (let i = 0; i < 600 && g.ents.has('walker'); i++) { g.cam[0] = base.x; g.update(1 / 60, { sx: 0, sy: 0 }); }
@@ -676,7 +679,7 @@ try {
       s.dist += Math.abs(s.c.x - px); s.min = Math.min(s.min, s.c.x); s.max = Math.max(s.max, s.c.x);
     }
     const paces = cs.map((s) => s.c.pace);
-    const door = w.nearestBase(x0).x0 + 18, toward = Math.sign(door - x0);
+    const door = w.nearestBase(x0).door, toward = Math.sign(door - x0);
     return {
       drift: cs.map((s) => +((s.c.x - s.x0) * toward).toFixed(1)),
       backward: +Math.max(...cs.map((s) => (toward > 0 ? s.x0 - s.min : s.max - s.x0))).toFixed(1),

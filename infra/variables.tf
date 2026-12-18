@@ -5,7 +5,7 @@ variable "bucket_name" {
 }
 
 variable "github_repo" {
-  description = "GitHub owner/repo whose Actions workflow may deploy the site (OIDC)."
+  description = "GitHub repo whose Actions workflow may deploy the site (OIDC), as its token's sub claim names it. The repo uses immutable subjects (owner@ownerId/repo@repoId; see `gh api repos/OWNER/REPO/actions/oidc/customization/sub`), which survive renames."
   type        = string
-  default     = "ryanotella/dustoff-game"
+  default     = "ryanotella@276385/dustoff-game@1501456939"
 }

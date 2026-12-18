@@ -33,7 +33,11 @@ deploy:
     dist=$(terragrunt output -raw distribution_id)
     url=$(terragrunt output -raw url)
     cd ..
-    aws s3 cp index.html "s3://$bucket/index.html" --cache-control "public,max-age=60,must-revalidate"
-    aws s3 sync src "s3://$bucket/src" --delete --cache-control "public,max-age=60,must-revalidate"
-    aws cloudfront create-invalidation --distribution-id "$dist" --paths "/*" --query Invalidation.Id --output text
+    just publish "$bucket" "$dist"
     echo "$url"
+
+# Upload index.html + src/ to a bucket and invalidate a distribution, with whatever AWS credentials are in the environment (used by `deploy` and CI)
+publish bucket distribution:
+    aws s3 cp index.html "s3://{{bucket}}/index.html" --cache-control "public,max-age=60,must-revalidate"
+    aws s3 sync src "s3://{{bucket}}/src" --delete --cache-control "public,max-age=60,must-revalidate"
+    aws cloudfront create-invalidation --distribution-id "{{distribution}}" --paths "/*" --query Invalidation.Id --output text

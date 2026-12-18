@@ -250,7 +250,8 @@ try {
     const cells = () => { let n = 0; for (let cy = Math.floor((wallTop - 20) * R); cy < wallTop * R; cy++) for (let cx = Math.floor((wx - 2) * R); cx < (wx + 2) * R; cx++) n += w.get(cx * q, cy * q) ? 1 : 0; return n; };
     const before = cells(), hp0 = d.hp;
     g.me.x = gun.x + 30; g.me.y = gun.y + 120; // hover over home: don't wake enemies elsewhere
-    for (let i = 0; i < 60 * 6 && !d.dead; i++) g.update(1 / 60, {});
+    // lofted flak flies ~3.7 s and the first shot waits on reload/slew: allow a few bursts
+    for (let i = 0; i < 60 * 10 && !d.dead; i++) g.update(1 / 60, {});
     const res = { flatHigh: flat && flat.high, walledHigh: walled && walled.high, hp0, hp1: d.hp, dead: !!d.dead, wallLost: before - cells() };
     // box the drone in: no arc reaches it, so the gun holds its fire
     const d2 = new Drone(g, 'boxdrone', 0, gun.x - 150);
@@ -782,12 +783,20 @@ try {
   const snd = await a.evaluate(async () => {
     const { Sound } = await import('/src/audio.js'), SR = 48000;
     // render one deterministic sawtooth blip from (x, y) with the listener at 0,0
-    const render = async (x, y, rotor = null) => {
+    // startRendering occasionally never resolves on CI (hung a run until the job
+    // timeout): give each render 10 s, then retry on a fresh context
+    const once = (x, y, rotor) => {
       const ctx = new OfflineAudioContext(2, SR * 1.5, SR);
       const s = new Sound(); s.init(ctx); s.listen(0, 0, 180);
       if (rotor) s.setRotor(1, 20, ...rotor);
       else { const [o, t] = s._out(x, y, 0.6); s._tone(o, t, 0.2, 'sawtooth', 300, 300, 0.8); }
-      const b = await ctx.startRendering(), L = b.getChannelData(0), R = b.getChannelData(1);
+      return Promise.race([ctx.startRendering(), new Promise((r) => setTimeout(() => r(null), 10000))]);
+    };
+    const render = async (x, y, rotor = null) => {
+      let b = null;
+      for (let i = 0; i < 3 && !b; i++) b = await once(x, y, rotor);
+      if (!b) throw new Error('OfflineAudioContext.startRendering hung 3 times');
+      const L = b.getChannelData(0), R = b.getChannelData(1);
       let el = 0, er = 0, onset = -1;
       for (let i = 0; i < L.length; i++) { el += L[i] ** 2; er += R[i] ** 2; if (onset < 0 && Math.abs(L[i]) + Math.abs(R[i]) > 1e-3) onset = i / SR; }
       return { el, er, onset, L };
@@ -902,12 +911,17 @@ try {
     me.x = f.x; me.y = w.heightAt(f.x) + 80; g.cam = [me.x, me.y];
     await new Promise((r) => setTimeout(r, 300));
     const d = [...g.activeEnts()].find((e) => e.type === 'drone' && e.ci === ci);
-    // heli parked in range past the leash: the drone stops at its end
+    // earlier tests may have killed the heli or this drone
+    g.gameOver = false; me.dead = false; d.dead = false; d.hp = d.maxHp; d.x = d.homeX; d.vx = d.vy = 0;
+    // heli parked high (spotted from far) past the leash, so the chase point
+    // (75 short of it) lies beyond the leash: the drone stops at its end.
+    // Stepped synchronously: frame rate (CI renders a few fps) doesn't matter.
     let maxOff = 0;
-    // 3 s of game time, however slowly it renders (CI)
-    for (const t0 = g.time, end = Date.now() + 60000; g.time - t0 < 3 && Date.now() < end;) {
-      me.x = d.homeX + 300; me.y = d.y; me.vx = me.vy = 0; me.hp = me.maxHp; g.cam = [me.x, me.y];
-      await new Promise((r) => setTimeout(r, 50)); maxOff = Math.max(maxOff, Math.abs(d.x - d.homeX));
+    const hx = d.homeX + DRONE_LEASH + 120;
+    for (let i = 0; i < 600; i++) {
+      me.x = hx; me.y = w.heightAt(hx) + 120; me.vx = me.vy = 0; me.hp = me.maxHp; me.dead = false; g.cam = [me.x, me.y];
+      g.update(1 / 60, { sx: innerWidth * 0.75, sy: innerHeight / 2 });
+      maxOff = Math.max(maxOff, Math.abs(d.x - d.homeX));
     }
     // wherever it can be, it's simulated and drawn once on screen
     const half = g.r.half[0], edges = [];
@@ -916,9 +930,9 @@ try {
       edges.push([...g.activeEnts()].includes(d));
     }
     d.x = d.homeX; me.hp = me.maxHp;
-    return { maxOff: Math.round(maxOff), leash: DRONE_LEASH, edges };
+    return { maxOff: Math.round(maxOff), leash: DRONE_LEASH, vis: +me.vis.toFixed(2), dead: d.dead, edges };
   });
-  ok(leash.maxOff > 100 && leash.maxOff <= leash.leash + 30, 'drones chase only as far as their leash', JSON.stringify(leash));
+  ok(leash.maxOff > leash.leash - 40 && leash.maxOff <= leash.leash + 30, 'drones chase only as far as their leash', JSON.stringify(leash));
   ok(leash.edges.every(Boolean), 'a drone on screen is always active (never invisible)', JSON.stringify(leash));
 
   console.log('hilly terrain');

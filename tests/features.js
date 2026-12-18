@@ -901,7 +901,8 @@ try {
     const d = [...g.activeEnts()].find((e) => e.type === 'drone' && e.ci === ci);
     // heli parked in range past the leash: the drone stops at its end
     let maxOff = 0;
-    for (let i = 0; i < 60; i++) {
+    // 3 s of game time, however slowly it renders (CI)
+    for (const t0 = g.time, end = Date.now() + 60000; g.time - t0 < 3 && Date.now() < end;) {
       me.x = d.homeX + 300; me.y = d.y; me.vx = me.vy = 0; me.hp = me.maxHp; g.cam = [me.x, me.y];
       await new Promise((r) => setTimeout(r, 50)); maxOff = Math.max(maxOff, Math.abs(d.x - d.homeX));
     }

@@ -31,6 +31,11 @@ const toScreen = (p, x, y) => p.evaluate(([x, y]) => {
   const r = window.__game.r;
   return [((x - r.cam[0]) / r.half[0] + 1) / 2 * innerWidth, (1 - ((y - r.cam[1]) / r.half[1] + 1) / 2) * innerHeight];
 }, [x, y]);
+// wait until the game clock has advanced secs (slow CI renders a few fps; the clock is capped per frame)
+const gameWait = async (p, secs, maxMs = 60000) => {
+  const t0 = await p.evaluate(() => window.__game.time), end = Date.now() + maxMs;
+  while (Date.now() < end && (await p.evaluate(() => window.__game.time)) - t0 < secs) await sleep(100);
+};
 // sample a value once per animation frame for n frames
 const sample = (p, expr, n) => p.evaluate(([expr, n]) => new Promise((res) => {
   const f = new Function('g', `return ${expr}`), out = [];
@@ -73,7 +78,7 @@ try {
   await sleep(100);
   const p1s = await toScreen(a, (await a.evaluate(() => window.__game.me.x)) + 150, await a.evaluate(() => window.__game.me.y - 10));
   await a.mouse.move(p1s[0], p1s[1]);
-  await a.keyboard.down('KeyS'); await sleep(2500); await a.keyboard.up('KeyS');
+  await a.keyboard.down('KeyS'); await gameWait(a, 2.5); await a.keyboard.up('KeyS');
   const rough = await sample(a, '[g.me.y, g.me.rot]', 90);
   const ry = rough.map((r) => r[0]), rr = rough.map((r) => r[1]);
   ok(Math.max(...ry) - Math.min(...ry) < 0.02 && Math.max(...rr) - Math.min(...rr) < 0.01, 'rests still on uneven ground',
@@ -434,7 +439,12 @@ try {
     const back = [me.x, me.y, g.cam[0], g.cam[1]]; // restored after: the respawn is at base 1, out of chunk 0's range
     g.gameOver = false; g.lives = 3; me.dead = false; me.crashed = false; me.hp = me.maxHp; me.rot = 0; me.passengers = 0;
     // open ground clear of the base (later tests use the ground near its guns)
-    const x = w.baseCenter(0).x + 700;
+    // and from enemies, which earlier real-time tests leave wherever they wandered
+    let x = w.baseCenter(0).x + 700;
+    // (and buildings: a prison roof there, once its chunk has spawned, catches the fall)
+    const clear = (x) => ![...g.ents.values()].some((e) => !e.dead && Math.abs(e.x - x) < 80) &&
+      ![...Array(31)].some((_, i) => { for (let y = w.heightAt(x + i * 2 - 30); y < w.heightAt(x) + 130; y += 2) if (g.structAt(x + i * 2 - 30, y)) return true; return false; });
+    while (!clear(x)) x += 40;
     me.x = x; me.y = w.heightAt(x) + 120; me.vx = me.vy = 0;
     g.cam[0] = me.x; g.cam[1] = me.y; g.wrecks.length = 0;
     // step only the heli, wrecks and particles: the rest of the world stays put for later tests
@@ -452,9 +462,10 @@ try {
     const smoke = g.particles.live[1];
     const respawned = (() => { for (let i = 0; i < 60 * 3; i++) step(); return !me.dead; })();
     [me.x, me.y, g.cam[0], g.cam[1]] = back; me.vx = me.vy = 0; g.lives = 3;
-    return { fell: +(y0 - (crashY ?? y0)).toFixed(1), crashAlt, fallFrames, spun: +Math.abs(wr ? wr.rot - rot0 : 0).toFixed(2), wrecks: g.wrecks.length, settled, smoke, lives, respawned, stillWreck: g.wrecks.length };
+    return { fell: +(y0 - (crashY ?? y0)).toFixed(1), crashAlt, reach: +(me.mask.w / 2 + 2).toFixed(1), fallFrames, spun: +Math.abs(wr ? wr.rot - rot0 : 0).toFixed(2), wrecks: g.wrecks.length, settled, smoke, lives, respawned, stillWreck: g.wrecks.length };
   });
-  ok(crash.fallFrames > 60 && crash.fell > 90 && crash.crashAlt < 20 && crash.spun > 0.3, 'shot-down heli falls out of the sky, spinning', JSON.stringify(crash));
+  // spinning, it can strike nose or tail first: the centre is then up to half its length up
+  ok(crash.fallFrames > 60 && crash.fell > 90 && crash.crashAlt < crash.reach && crash.spun > 0.3, 'shot-down heli falls out of the sky, spinning', JSON.stringify(crash));
   ok(crash.wrecks === 1 && crash.settled && Math.abs(crash.settled.alt) < 14 && crash.smoke > 20, 'crash leaves a smoking wreck on the ground', JSON.stringify(crash));
   ok(crash.respawned && crash.stillWreck === 1 && crash.lives === 2, 'heli respawns after the crash; the wreck stays', JSON.stringify(crash));
 
@@ -917,7 +928,7 @@ try {
     return { terrain: w.terrain, hilly: +relief(w).toFixed(1), classic: +relief(new World(1234)).toFixed(1), padFlat: pad[0] === pad[1] };
   });
   // let it play: drones/tanks/civilians all run on the steeper ground
-  const t0 = Date.now(); await sleep(6000);
+  const t0 = Date.now(); await gameWait(hp, 4);
   const hillPlay = await hp.evaluate(() => ({ frames: window.__game.time, dead: window.__game.me.dead }));
   ok(hill.terrain === 'hilly' && hill.hilly > hill.classic * 1.8, 'hilly terrain has much more relief', JSON.stringify(hill));
   ok(hill.padFlat, 'bases stay flat on hilly terrain', JSON.stringify(hill));

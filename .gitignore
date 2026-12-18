@@ -1,0 +1,6 @@
+node_modules/
+.scratch/
+.terragrunt-cache/
+.terraform/
+.terraform.lock.hcl
+.envrc

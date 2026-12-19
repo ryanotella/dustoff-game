@@ -481,22 +481,28 @@ export class Wreck {
       this.vy = 0;
       // held up only at one end (a roof edge, a crater lip): slide off that way
       const off = this.x - rest.cx, settled = Math.abs(this.rot - this.restRot) < 0.01;
+      // A tip or slide that reverses direction has found the balance point
+      // (each step moves the contact centroid across the centre, so it would
+      // rock or shuffle back and forth forever): stay put until it next falls.
       let tipped = false;
-      if (settled && Math.abs(off) > 2 && Math.abs(off) <= this.mask.w * 0.25) {
+      if (settled && !this.balanced && Math.abs(off) > 2 && Math.abs(off) <= this.mask.w * 0.25) {
         // resting on one end: tip the unsupported end down onto the slope (to 0.6 rad off level)
-        const rot = this.rot - sign(off) * 1.2 * dt;
-        if (Math.abs(rot - this.baseRot) < 0.6 && this.collide(this.x, this.y, rot).n <= rest.n + 2) { this.rot = this.restRot = rot; tipped = true; }
+        const d = sign(off), rot = this.rot - d * 1.2 * dt;
+        if (this.tipDir && d !== this.tipDir) this.balanced = true;
+        else if (Math.abs(rot - this.baseRot) < 0.6 && this.collide(this.x, this.y, rot).n <= rest.n + 2) { this.rot = this.restRot = rot; tipped = true; this.tipDir = d; }
       }
       // overhanging a roof edge or crater lip, or teetering steeply on a
       // corner: slide off it (toward the heavy side, else the low end), for a
       // few seconds only so it doesn't creep down every slope
       const tilt = this.rot - this.baseRot;
-      const dir = Math.abs(off) > this.mask.w * 0.25 ? sign(off) : !tipped && settled && Math.abs(tilt) > 0.3 && this.age < 8 ? -sign(tilt) : 0;
-      if (dir) {
+      const dir = this.balanced ? 0 : Math.abs(off) > this.mask.w * 0.25 ? sign(off) : !tipped && settled && Math.abs(tilt) > 0.3 && this.age < 8 ? -sign(tilt) : 0;
+      if (dir && this.slideDir && dir !== this.slideDir) this.balanced = true;
+      else if (dir) {
         const nx = this.x + dir * 35 * dt;
-        if (this.collide(nx, this.y, this.rot).n <= this.collide(this.x, this.y, this.rot).n) this.x = nx;
+        if (this.collide(nx, this.y, this.rot).n <= this.collide(this.x, this.y, this.rot).n) { this.x = nx; this.slideDir = dir; }
       }
     } else {
+      this.balanced = false; this.tipDir = this.slideDir = 0; // dropping: settle afresh where it lands
       this.vy -= GRAV * dt;
       const steps = Math.max(1, Math.ceil(Math.abs(this.vy) * dt / 0.5));
       for (let i = 0; i < steps; i++) {

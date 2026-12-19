@@ -36,6 +36,14 @@ const gameWait = async (p, secs, maxMs = 60000) => {
   const t0 = await p.evaluate(() => window.__game.time), end = Date.now() + maxMs;
   while (Date.now() < end && (await p.evaluate(() => window.__game.time)) - t0 < secs) await sleep(100);
 };
+// wait for n animation frames (each one runs a game update)
+const frames = (p, n = 3) => p.evaluate((n) => new Promise((res) => { const t = () => (--n <= 0 ? res() : requestAnimationFrame(t)); requestAnimationFrame(t); }), n);
+// hold a key until the game state shows it registered (a short wall-clock tap can fall between frames)
+const holdUntil = async (p, key, expr) => {
+  await p.keyboard.down(key);
+  await p.waitForFunction(`(${expr})(window.__game)`, null, { timeout: 30000 }).catch(() => {});
+  await p.keyboard.up(key); await frames(p);
+};
 // sample a value once per animation frame for n frames
 const sample = (p, expr, n) => p.evaluate(([expr, n]) => new Promise((res) => {
   const f = new Function('g', `return ${expr}`), out = [];
@@ -52,8 +60,10 @@ try {
 
   console.log('landing');
   // drop from 25 above the pad with the collective down, then measure rest stability
+  // no enemy fire during the landing checks: a shell landing nearby moves the heli
+  const calm = () => a.evaluate(() => { const g = window.__game; for (const e of [...g.activeEnts()]) if (e.type === 'tank' || e.type === 'drone') e.dead = true; g.projectiles.length = 0; });
   await a.evaluate(() => { const g = window.__game, b = g.world.baseCenter(0); g.me.x = (b.padX0 + b.padX1) / 2 - 3 * b.side; g.me.y = b.y + 30; g.me.vx = 0; g.me.vy = 0; g.me.rot = 0; g.cam[1] = g.me.y; });
-  await sleep(100);
+  await frames(a); await calm(); await sleep(100);
   const p0 = await toScreen(a, (await a.evaluate(() => window.__game.me.x)) + 150, await a.evaluate(() => window.__game.me.y - 10));
   await a.mouse.move(p0[0], p0[1]);
   await a.keyboard.down('KeyS');
@@ -75,7 +85,7 @@ try {
     for (let x = 3 * 128 + 25; x < 4 * 128 - 25; x += 3) { const v = Math.abs(w.heightAt(x - 15) - w.heightAt(x + 15)); if (v > bv && v < 10) { bv = v; best = x; } }
     g.me.x = best; g.me.y = w.heightAt(best) + 30; g.me.vx = 0; g.me.vy = 0; g.me.rot = 0; g.cam[0] = g.me.x; g.cam[1] = g.me.y;
   });
-  await sleep(100);
+  await frames(a); await calm(); // after a frame has spawned chunk 3, whose enemies are active now
   const p1s = await toScreen(a, (await a.evaluate(() => window.__game.me.x)) + 150, await a.evaluate(() => window.__game.me.y - 10));
   await a.mouse.move(p1s[0], p1s[1]);
   await a.keyboard.down('KeyS'); await gameWait(a, 2.5); await a.keyboard.up('KeyS');
@@ -88,26 +98,26 @@ try {
   await a.evaluate(() => { const g = window.__game; g.me.y += 40; g.me.vy = 0; g.me.facing = 1; });
   await sleep(200);
   const hx = await a.evaluate(() => [window.__game.me.x, window.__game.me.y]);
-  let sp = await toScreen(a, hx[0] + 40, hx[1]); await a.mouse.move(sp[0], sp[1]); await sleep(100);
-  sp = await toScreen(a, hx[0] - 40, hx[1]); await a.mouse.move(sp[0], sp[1], { steps: 8 }); await sleep(200);
+  let sp = await toScreen(a, hx[0] + 40, hx[1]); await a.mouse.move(sp[0], sp[1]); await frames(a);
+  sp = await toScreen(a, hx[0] - 40, hx[1]); await a.mouse.move(sp[0], sp[1], { steps: 8 }); await frames(a);
   const f1 = await a.evaluate(() => window.__game.me.facing);
-  sp = await toScreen(a, hx[0] + 40, hx[1]); await a.mouse.move(sp[0], sp[1], { steps: 8 }); await sleep(200);
+  sp = await toScreen(a, hx[0] + 40, hx[1]); await a.mouse.move(sp[0], sp[1], { steps: 8 }); await frames(a);
   const f2 = await a.evaluate(() => window.__game.me.facing);
   ok(f1 === -1 && f2 === 1, 'facing follows the mouse across the chopper', `${f1},${f2}`);
 
   // turned away from the cursor with the keys: the tail points at the cursor,
   // so vertical mouse control is inverted (cursor above -> nose down) and smooth
-  await a.keyboard.down('ArrowLeft'); await sleep(100); await a.keyboard.up('ArrowLeft');
+  await holdUntil(a, 'ArrowLeft', '(g) => g.me.facing === -1');
   const behind = [];
   for (const dy of [30, 0, -30]) {
     const h = await a.evaluate(() => [window.__game.me.x, window.__game.me.y]);
-    sp = await toScreen(a, h[0] + 60, h[1] + dy); await a.mouse.move(sp[0], sp[1]); await sleep(150);
+    sp = await toScreen(a, h[0] + 60, h[1] + dy); await a.mouse.move(sp[0], sp[1]); await frames(a);
     behind.push(await a.evaluate(() => [window.__game.me.facing, window.__game.me.targetRot * window.__game.me.facing]));
   }
   const pitch = behind.map((b) => +b[1].toFixed(2));
   ok(behind.every((b) => b[0] === -1) && pitch[0] < -0.3 && Math.abs(pitch[1]) < 0.15 && pitch[2] > 0.3,
     'cursor behind the gun inverts vertical control', JSON.stringify(pitch));
-  await a.keyboard.down('ArrowRight'); await sleep(100); await a.keyboard.up('ArrowRight');
+  await holdUntil(a, 'ArrowRight', '(g) => g.me.facing === 1');
 
   console.log('altitude');
   await a.evaluate(() => { const g = window.__game; g.me.y = 300; g.me.vy = 0; g.cam[1] = 300; });
@@ -331,14 +341,24 @@ try {
     const gy = w.groundBelow(x, w.heightAt(x) + 5, 6, 20);
     const c = new Civ(g, 'doorciv', 0, x - 10 * b.f.side, gy, 0); // away from the hangar
     c.state = Civ.STATE.IDLE; g.addEnt(c);
+    // what happened to the civilian / passengers, for the failure message
+    const log = [], wrap = (k) => { const f = g[k]; g[k] = function (...args) { log.push(`${k}@${i}`); return f.apply(this, args); }; return () => { g[k] = f; }; };
+    let i = 0;
+    const unwrap = ['board', 'boardMe', 'rescued', 'paradrop', 'civShelter', 'civCrushed', 'heliDie', 'removeEnt', 'damageHeli'].map(wrap);
     let open = false;
-    for (let i = 0; i < 300; i++) {
-      me.y = gy + me.mask.h / 2 + 4; me.vy = 0; // skids 4 above the ground: hovering, not landed
-      g.cam[0] = me.x; g.cam[1] = me.y;
+    for (; i < 300; i++) {
+      // skids 5 above the ground: hovering, not landed, doors in reach (clearance <= 6),
+      // and clear of the pad's unload band (|skids - pad| < 4), which would take the passenger off again
+      me.y = gy + me.mask.h / 2 + 5; me.vy = 0;
+      // the renderer's camera (which maps the cursor to the world) only moves on
+      // rendered frames: pin it here, or the cursor lands wherever the last test
+      // left the view and pitches the heli past the door limit
+      g.cam[0] = me.x; g.cam[1] = me.y; g.r.setCamera(me.x, me.y);
       g.update(1 / 60, { sx: innerWidth * 0.75, sy: innerHeight / 2 });
       open = open || me.doorOpen;
     }
-    return { open, landed: me.landed, passengers: me.passengers, clearance: +me.clearance.toFixed(2), civ: g.ents.has('doorciv') ? [+(c.x - me.x).toFixed(1), +(c.y - gy).toFixed(1), c.state, c.lowering ? 'lower' : c.climbing ? 'climb' : c.digT > 0 ? 'dig' : ''] : 'gone', skid: +(me.skidY - gy).toFixed(1) };
+    unwrap.forEach((u) => u());
+    return { log: log.slice(0, 12).join(' '), open, landed: me.landed, passengers: me.passengers, clearance: +me.clearance.toFixed(2), civ: g.ents.has('doorciv') ? [+(c.x - me.x).toFixed(1), +(c.y - gy).toFixed(1), c.state, c.lowering ? 'lower' : c.climbing ? 'climb' : c.digT > 0 ? 'dig' : ''] : 'gone', skid: +(me.skidY - gy).toFixed(1) };
   });
   ok(door.open && !door.landed && door.passengers === 1, 'civilian boards a hovering heli at head height', JSON.stringify(door));
 
@@ -460,15 +480,21 @@ try {
     for (let i = 0; i < 60 * 15 && !me.crashed; i++) { step(); fallFrames++; minAlt = Math.min(minAlt, me.y - w.heightAt(me.x)); }
     const wr = g.wrecks[0], crashY = wr && wr.y, crashAlt = wr && +(wr.y - w.heightAt(wr.x)).toFixed(1);
     for (let i = 0; i < 60 * 2; i++) step();
-    const settled = wr && { alt: +(wr.y - w.heightAt(wr.x)).toFixed(1), rot: +Math.cos(wr.rot).toFixed(2), sunk: +(crashY - wr.y).toFixed(1) };
     const smoke = g.particles.live[1];
+    // a wreck can take a few more seconds to slide down a crater wall: step it
+    // alone (the heli's respawn timing below is unchanged) until it stays put
+    let still = 0;
+    for (let i = 0; wr && i < 60 * 15 && still < 30; i++) { const p = [wr.x, wr.y, wr.rot]; wr.update(1 / 60); still = p[0] === wr.x && p[1] === wr.y && p[2] === wr.rot ? still + 1 : 0; }
+    // heightAt is the original surface (craters not included); a 41-long wreck
+    // bridging its crater or a dip rests with its centre up to ~half its length above it
+    const settled = wr && { alt: +(wr.y - w.heightAt(wr.x)).toFixed(1), rot: +Math.cos(wr.rot).toFixed(2), sunk: +(crashY - wr.y).toFixed(1), still, held: wr.collide(wr.x, wr.y - 0.5, wr.rot).n };
     const respawned = (() => { for (let i = 0; i < 60 * 3; i++) step(); return !me.dead; })();
     [me.x, me.y, g.cam[0], g.cam[1]] = back; me.vx = me.vy = 0; g.lives = 3;
     return { fell: +(y0 - (crashY ?? y0)).toFixed(1), crashAlt, reach: +(me.mask.w / 2 + 2).toFixed(1), fallFrames, spun: +Math.abs(wr ? wr.rot - rot0 : 0).toFixed(2), wrecks: g.wrecks.length, settled, smoke, lives, respawned, stillWreck: g.wrecks.length };
   });
   // spinning, it can strike nose or tail first: the centre is then up to half its length up
   ok(crash.fallFrames > 60 && crash.fell > 90 && crash.crashAlt < crash.reach && crash.spun > 0.3, 'shot-down heli falls out of the sky, spinning', JSON.stringify(crash));
-  ok(crash.wrecks === 1 && crash.settled && Math.abs(crash.settled.alt) < 14 && crash.smoke > 20, 'crash leaves a smoking wreck on the ground', JSON.stringify(crash));
+  ok(crash.wrecks === 1 && crash.settled && crash.settled.still >= 30 && crash.settled.held > 0 && Math.abs(crash.settled.alt) < crash.reach && crash.smoke > 20, 'crash leaves a smoking wreck on the ground', JSON.stringify(crash));
   ok(crash.respawned && crash.stillWreck === 1 && crash.lives === 2, 'heli respawns after the crash; the wreck stays', JSON.stringify(crash));
 
   console.log('civilians spot enemies for the minimap');
@@ -568,14 +594,19 @@ try {
     const g = window.__game, { Civ } = await import('/src/entities.js'), base = g.ents.get('0:0');
     g.me.x = 3 * 128; g.me.y = 200; // keep the heli out of the way
     const civs0 = base.civs, r0 = g.stats.rescued, x = base.doorX - 70 * base.f.side; // across the pad from the hangar
-    // free civilians earlier tests left within walking range would shelter too
-    for (const e of [...g.ents.values()]) if (e.type === 'civ' && Math.abs(e.x - base.doorX) < 200) g.removeEnt(e);
+    // free civilians earlier tests left within walking range of any hangar would
+    // shelter too and count as rescued (160 to walk in + 10 s of walking)
+    const S = Civ.STATE, free = [S.OUT, S.IDLE, S.RUN];
+    for (const e of [...g.ents.values()]) if (e.type === 'civ' && free.includes(e.state) && Math.abs(e.x - g.world.nearestBase(e.x).door) < 400) g.removeEnt(e);
     const c = new Civ(g, 'walker', 0, x, g.world.groundBelow(x, base.f.h + 5, 6, 30), 1);
     c.state = Civ.STATE.IDLE; g.addEnt(c);
     for (let i = 0; i < 600 && g.ents.has('walker'); i++) { g.cam[0] = base.x; g.update(1 / 60, { sx: 0, sy: 0 }); }
     return { gone: !g.ents.has('walker'), civs: base.civs + base.roster - (civs0 + base.roster), rescued: g.stats.rescued - r0 };
   });
   ok(shel.gone && shel.rescued === 1, 'civilian in range enters the hangar and counts as rescued', JSON.stringify(shel));
+  // labels follow the rendered view: bring the heli (and camera) over the hangar and wait for a frame to draw one
+  await a.evaluate(() => { const g = window.__game, b = g.ents.get('0:0'); g.me.x = b.x; g.me.y = b.f.h + 60; g.me.vx = g.me.vy = 0; g.cam[0] = b.x; g.cam[1] = g.me.y; });
+  await a.waitForFunction(() => document.querySelector('.hangar'), null, { timeout: 10000 }).catch(() => {});
   const label = await a.evaluate(() => [...document.querySelectorAll('.hangar')].map((e) => e.textContent));
   ok(label.some((t) => /\d+ civ · \d+ eng/.test(t)), 'hangar shows civilian and engineer counts', JSON.stringify(label));
 

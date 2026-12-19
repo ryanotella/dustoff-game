@@ -782,22 +782,36 @@ try {
   ok(flakPr.left === 0 && flakPr.maxX < -flakPr.halfW + 2, 'artillery shells burst on a prison instead of passing through', JSON.stringify(flakPr));
 
   console.log('3D sound');
-  const snd = await a.evaluate(async () => {
+  // Chromium's offline render waits for its HRTF database, whose load now and then
+  // never finishes; that renderer process then hangs every later HRTF render (it
+  // hung CI runs until the job timeout). Warm the database with a short render on
+  // a page of its own and keep that context alive; if the warm-up stalls, retry in
+  // a fresh browser context, which gets a fresh renderer process.
+  let soundPage = null, sctx = null;
+  for (let tries = 0; tries < 5 && !soundPage; tries++) {
+    sctx = await browser.newContext({ viewport: { width: 640, height: 360 } });
+    const p = await sctx.newPage();
+    p.on('pageerror', (e) => errors.push(`sound: ${e.message}`));
+    await p.goto(URL + `?res=${RES}`);
+    const warm = await p.evaluate(() => {
+      const ctx = new OfflineAudioContext(2, 4800, 48000), pan = ctx.createPanner(), o = ctx.createOscillator();
+      pan.panningModel = 'HRTF'; o.connect(pan).connect(ctx.destination); o.start();
+      window.__hrtfWarm = ctx; // a loaded database stays shared while a context holds it
+      return Promise.race([ctx.startRendering().then(() => true), new Promise((r) => setTimeout(() => r(false), 5000))]);
+    });
+    if (warm) soundPage = p; else { console.log(`  (HRTF database load stalled, fresh renderer: try ${tries + 2})`); await sctx.close(); }
+  }
+  if (!soundPage) throw new Error('HRTF database never loaded in 5 renderer processes');
+  const snd = await soundPage.evaluate(async () => {
     const { Sound } = await import('/src/audio.js'), SR = 48000;
     // render one deterministic sawtooth blip from (x, y) with the listener at 0,0
-    // startRendering occasionally never resolves on CI (hung a run until the job
-    // timeout): give each render 10 s, then retry on a fresh context
-    const once = (x, y, rotor) => {
+    const render = async (x, y, rotor = null) => {
       const ctx = new OfflineAudioContext(2, SR * 1.5, SR);
       const s = new Sound(); s.init(ctx); s.listen(0, 0, 180);
       if (rotor) s.setRotor(1, 20, ...rotor);
       else { const [o, t] = s._out(x, y, 0.6); s._tone(o, t, 0.2, 'sawtooth', 300, 300, 0.8); }
-      return Promise.race([ctx.startRendering(), new Promise((r) => setTimeout(() => r(null), 10000))]);
-    };
-    const render = async (x, y, rotor = null) => {
-      let b = null;
-      for (let i = 0; i < 3 && !b; i++) b = await once(x, y, rotor);
-      if (!b) throw new Error('OfflineAudioContext.startRendering hung 3 times');
+      const b = await Promise.race([ctx.startRendering(), new Promise((r) => setTimeout(() => r(null), 15000))]);
+      if (!b) throw new Error('OfflineAudioContext.startRendering hung after the HRTF warm-up');
       const L = b.getChannelData(0), R = b.getChannelData(1);
       let el = 0, er = 0, onset = -1;
       for (let i = 0; i < L.length; i++) { el += L[i] ** 2; er += R[i] ** 2; if (onset < 0 && Math.abs(L[i]) + Math.abs(R[i]) > 1e-3) onset = i / SR; }
@@ -810,6 +824,7 @@ try {
     const r = (v) => +v.toFixed(3);
     return { left: r(left.el / left.er), right: r(right.er / right.el), near: r(near.onset), far: r(far.onset), vertical: r(diff / up.el), rotor: [r(rl.el / rl.er), r(rr.er / rr.el)] };
   });
+  await sctx.close();
   ok(snd.left > 2 && snd.right > 2, 'sounds pan to the side they come from', JSON.stringify(snd));
   ok(snd.near < 0.05 && Math.abs(snd.far - 600 / 686) < 0.05, 'distant sounds arrive after a speed-of-sound delay', JSON.stringify(snd));
   ok(snd.vertical > 0.01, 'sounds above and below the listener are rendered differently (HRTF elevation)', JSON.stringify(snd));

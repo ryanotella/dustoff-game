@@ -90,11 +90,11 @@ Then open http://localhost:8080 and pick **Fly solo**. Solo also runs from any s
 |---|---|
 | `?seed=N` | Fix the solo world |
 | `?terrain=hilly` | Use the hillier terrain profile |
-| `?res=2` | Halve the cell size for finer detail |
+| `?res=1` | Classic chunky cells (half-size cells are the default) |
 | `?autostart=1` | Skip the menu |
 | `?mp=1` | Show the experimental multiplayer menu |
 
-For multiplayer, open the game with `?mp=1`; every player connects to the same server. The server's `RES` and `TERRAIN` environment variables set cell size and terrain for everyone.
+For multiplayer, open the game with `?mp=1`; every player connects to the same server. The server's `RES` and `TERRAIN` environment variables set cell size (`RES=1` for classic; default fine) and terrain for everyone.
 
 ### Tests
 

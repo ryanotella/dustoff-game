@@ -16,7 +16,7 @@ import { WebSocketServer } from 'ws';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = +(process.env.PORT || 8080);
 const SEED = +(process.env.SEED || Math.floor(Math.random() * 2 ** 31));
-const RES = process.env.RES === '2' ? 2 : 1; // cell resolution every client must use
+const RES = process.env.RES === '1' ? 1 : 2; // cell resolution every client must use
 const TERRAIN = process.env.TERRAIN === 'hilly' ? 'hilly' : 'classic'; // terrain profile every client must use
 const MAX_EDITS_PER_CHUNK = 50000;
 

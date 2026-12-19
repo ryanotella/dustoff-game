@@ -65,14 +65,14 @@ $('multi').onclick = async () => {
     const sector = $('spawn').value === 'sector';
     const spawnBase = sector ? (Math.random() < 0.5 ? -1 : 1) * (1 + Math.floor(Math.random() * 3)) : 0;
     net.onClose = () => { if (game && game.net === net) game.msg('DISCONNECTED', '#ff6b6b'); };
-    start({ seed: hello.seed, net, color: hello.color, spawnBase, name: $('name').value, res: hello.res || 1, terrain: hello.terrain || 'classic' });
+    start({ seed: hello.seed, net, color: hello.color, spawnBase, name: $('name').value, res: hello.res || 2, terrain: hello.terrain || 'classic' });
     net.flushQueue();
   } catch (e) { $('neterr').textContent = e.message; }
 };
 
 function start(opts) {
   lastOpts = opts;
-  setRes(opts.res || 1);
+  setRes(opts.res || 2);
   sound.init();
   game = new Game(renderer, sound, opts);
   window.__game = game;

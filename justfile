@@ -6,14 +6,14 @@ install:
 
 alias server := serve
 
-# Serve the game and multiplayer relay on http://localhost:8080 (PORT/SEED env vars optional; RES=2 for half-size cells, TERRAIN=hilly for hillier ground)
+# Serve the game and multiplayer relay on http://localhost:8080 (PORT/SEED env vars optional; RES=1 for classic chunky cells, TERRAIN=hilly for hillier ground)
 serve:
     node server/server.js
 
 # Headless smoke + feature tests (uses installed Google Chrome); screenshots land in .scratch/
 test:
     node tests/smoke.js
-    node tests/features.js
+    RES=1 node tests/features.js
     RES=2 node tests/features.js
 
 # Create/update the AWS hosting (S3 + CloudFront) in the personal account; needs `aws login`

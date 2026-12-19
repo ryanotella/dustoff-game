@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 
-const RES = process.env.RES === '2' ? '2' : '1';
+const RES = process.env.RES === '1' ? '1' : '2';
 const PORT = process.env.TEST_PORT || (RES === '2' ? 8140 : 8138);
 const URL = `http://localhost:${PORT}/`;
 const shots = process.env.SHOTS || '.scratch';

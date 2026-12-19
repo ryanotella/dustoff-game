@@ -168,7 +168,11 @@ export class Heli extends Ent {
     this.vy += (Math.cos(this.rot) * thrust - GRAV) * dt;
     this.vx *= 1 - 0.45 * dt;
     this.vy *= 1 - 1.2 * rho * dt;
-    if (this.landed && !input.up) this.vx *= Math.max(0, 1 - 10 * dt); // skids grip: no creeping off roofs
+    if (this.landed && !input.up) { // skids grip: no creeping off roofs
+      this.vx *= Math.max(0, 1 - 10 * dt);
+      // static friction: thrust tilted by a sloped resting spot used to leave a steady slow slide
+      if (Math.abs(this.vx) < 0.5) this.vx = 0;
+    }
 
     this.move(dt);
     this.updateVis();

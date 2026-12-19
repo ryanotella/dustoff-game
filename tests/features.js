@@ -478,7 +478,10 @@ try {
     const y0 = me.y, rot0 = me.rot, lives = g.lives;
     let fallFrames = 0, minAlt = Infinity;
     for (let i = 0; i < 60 * 15 && !me.crashed; i++) { step(); fallFrames++; minAlt = Math.min(minAlt, me.y - w.heightAt(me.x)); }
-    const wr = g.wrecks[0], crashY = wr && wr.y, crashAlt = wr && +(wr.y - w.heightAt(wr.x)).toFixed(1);
+    // height above the highest ground under its span: on a slope the tilted heli's
+    // low end strikes ground well above the surface under its centre
+    const span = me.mask.w / 2 + 2, top = (x) => { let h = -Infinity; for (let d = -span; d <= span; d++) h = Math.max(h, w.heightAt(x + d)); return h; };
+    const wr = g.wrecks[0], crashY = wr && wr.y, crashAlt = wr && +(wr.y - top(wr.x)).toFixed(1);
     for (let i = 0; i < 60 * 2; i++) step();
     const smoke = g.particles.live[1];
     // a wreck can take a few more seconds to slide down a crater wall: step it

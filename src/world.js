@@ -12,6 +12,9 @@ export const BASE_FIRST = 4;    // chunks from home to base 1
 // Rolling (the menu default) spreads them slowly so new pilots have bases to
 // fall back on: gaps 4, 5, 6, ...; hilly keeps 4, 6, 8, ...
 export const BASE_GROW = { classic: 1, hilly: 2 };
+const PRISON_W = 48;
+const PRISON_GAP = 100; // min clear ground between prisons in neighbouring chunks: room to fly in and hit what sits between
+const prisonChance = (dist) => 0.55 + Math.min(0.25, dist * 0.03);
 
 // Base n (either side) sits at chunk sign(n) * (4n + g n(n-1)/2), g = grow.
 const baseChunkG = (i, g) => {
@@ -70,7 +73,7 @@ export class World {
     this.seed = seed | 0;
     this.terrain = terrain === 'hilly' ? 'hilly' : 'classic';
     this.chunks = new Map();
-    this.featCache = new Map();
+    this.featCache = new Map(); this.prisonMemo = new Map();
     this.onRemove = null; // (cells[], cx, cy) for effects
     this._lc = null;      // last chunk lookup cache
     this.R = RES;         // cells per world unit (fixed for this world)
@@ -102,6 +105,39 @@ export class World {
     return clamp(h, 26, 175);
   }
 
+  // A chunk's prison candidate {roll, a} (left edge a), or null: the same first
+  // two draws features() makes, so neighbours can be checked without generating them.
+  prisonCand(ci) {
+    if (Math.abs(ci) < 2 || this.baseIndexAt(ci) !== null) return null;
+    const r = rng(Math.floor(hash1(ci, this.seed) * 4294967296));
+    const roll = r();
+    if (roll >= prisonChance(Math.abs(ci) / BASE_EVERY)) return null;
+    return { roll, a: ci * CW + 14 + Math.floor(r() * (CW - 28 - PRISON_W)) };
+  }
+
+  // A chunk's prison left edge after spacing, or null. Of two neighbouring
+  // prisons the lower roll stays put; the other slides within its chunk to
+  // leave PRISON_GAP clear, or is dropped if it can't. Resolved lowest roll
+  // first (rolls fall strictly along the recursion), so peers and chunk order agree.
+  prisonX(ci) {
+    if (this.prisonMemo.has(ci)) return this.prisonMemo.get(ci);
+    const c = this.prisonCand(ci);
+    let a = null;
+    if (c) {
+      let lo = ci * CW + 14, hi = (ci + 1) * CW - 14 - PRISON_W;
+      for (const n of [ci - 1, ci + 1]) {
+        const o = this.prisonCand(n);
+        if (!o || !(o.roll < c.roll || (o.roll === c.roll && n < ci))) continue;
+        const oa = this.prisonX(n);
+        if (oa === null) continue;
+        if (n < ci) lo = Math.max(lo, oa + PRISON_W + PRISON_GAP); else hi = Math.min(hi, oa - PRISON_GAP - PRISON_W);
+      }
+      if (lo <= hi) a = clamp(c.a, lo, hi);
+    }
+    this.prisonMemo.set(ci, a);
+    return a;
+  }
+
   // Deterministic gameplay features for a chunk: bases, prisons, hatches, enemies.
   features(ci) {
     let f = this.featCache.get(ci);
@@ -126,9 +162,14 @@ export class World {
       f.push({ type: 'gun', x0: x0 + 4, x1: x0 + 16, flat: true, slot: 0 });
       f.push({ type: 'gun', x0: x0 + 112, x1: x0 + 124, flat: true, slot: 1 });
     } else {
-      if (Math.abs(ci) >= 2 && r() < 0.38 + Math.min(0.2, dist * 0.03)) {
-        const a = place(48);
-        if (a !== null) f.push({ type: 'prison', x0: a, x1: a + 48, flat: true });
+      if (Math.abs(ci) >= 2 && r() < prisonChance(dist)) {
+        const a = place(PRISON_W);
+        if (a !== null) {
+          // spaced from the neighbours' prisons: slid along the chunk, or none here
+          const px = this.prisonX(ci);
+          if (px === null) taken.pop();
+          else { taken[taken.length - 1] = [px, px + PRISON_W]; f.push({ type: 'prison', x0: px, x1: px + PRISON_W, flat: true }); }
+        }
       }
       if (Math.abs(ci) >= 1) {
         let nh = r() < 0.45 ? 1 : 0;
@@ -139,7 +180,7 @@ export class World {
         }
       }
       if (Math.abs(ci) >= 2) {
-        const nt = Math.floor(r() * Math.min(4.5, 1.3 + dist * 0.8));
+        const nt = Math.floor(r() * Math.min(3, 1.2 + dist * 0.4)); // avg ~0.2/chunk near home to 1 far out, max 2
         for (let i = 0; i < nt; i++) {
           let x = x0 + 10 + r() * (CW - 20);
           for (const [a, b] of taken) if (x > a - 14 && x < b + 14) x = x - a < b - x ? a - 16 : b + 16;

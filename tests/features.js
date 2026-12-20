@@ -1033,7 +1033,7 @@ try {
     prev = key; await sleep(1000); mp = await snapMp();
   }
   ok(mp[0].h === mp[1].h, 'terrain (damage + fills) identical on both clients', JSON.stringify(mp));
-  ok(mp[0].guns.every(Boolean) && mp[1].guns.every(Boolean), 'artillery state replicated');
+  ok(mp[0].guns.every(Boolean) && mp[1].guns.every(Boolean), 'artillery state replicated', JSON.stringify(mp));
 } finally {
   await browser?.close();
   srv.kill();

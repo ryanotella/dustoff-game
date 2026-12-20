@@ -651,6 +651,22 @@ function stride(e, dx, dt, dig = false) {
 }
 
 // ------------------------------------------------------------------ Tank
+const TANK_PATROL = 60; // idle tanks roam this far either side of home
+const TANK_LEASH = 140; // idle tanks turn back past this (engaged: per role)
+const TANK_HOP = 25; // a relocation moves at least this far
+const TANK_GAP = 22; // a parked tank this close to another moves away; spots are picked apart
+// roles, seeded per tank: range band from the target, rounds per firing position,
+// drive speed, leash. Line tanks hold for 3-5 rounds then move; snipers hang
+// back and fire longer from each spot; rushers close in and move often.
+const TANK_ROLES = {
+  line: { near: 50, far: 115, shots: [3, 5], speed: 1, leash: 140 },
+  sniper: { near: 150, far: 220, shots: [5, 7], speed: 0.7, leash: 200 },
+  rusher: { near: 30, far: 65, shots: [2, 3], speed: 1.35, leash: 160 },
+};
+const tankRole = (x) => { const h = hash1(x | 0, 11); return h < 0.5 ? 'line' : h < 0.75 ? 'sniper' : 'rusher'; };
+const TANK_RELOAD_K = 1.5; // tanks reload slower than the base rate: a group against one heli stays survivable (guns' HE reload still follows tankReload)
+const TANK_QUIET = 6; // s without a shot before giving up a position
+
 export class Tank extends Ent {
   constructor(g, id, ci, x) {
     super(g, id, ci, 'tank');
@@ -664,8 +680,91 @@ export class Tank extends Ent {
     this.aim = Math.PI * 0.75; this.reload = 2 + hash1(x | 0, 9) * 2;
     this.feetY = gy; this.vy = 0;
     this.smokeT = 0;
+    // movement: an idle patrol goal; engaged, hold a firing position for
+    // `shots` rounds, then relocate (`moving`) to a fresh one; a short reverse
+    // when the tracks stall against a wall
+    this.goalX = x; this.goalT = 0; this.moving = false;
+    this.role = tankRole(x); this.R = TANK_ROLES[this.role];
+    this.shots = this.rollShots(); this.quietT = 0; this.crowdT = hash1(x | 0, 12);
+    this.stuckT = 0; this.backT = 0; this.backDir = 0;
+    // walls stalled on recently, per side (x, seconds left): no goals past them for a while
+    this.wallL = 0; this.wallLT = 0; this.wallR = 0; this.wallRT = 0;
   }
   get pivot() { return this.toWorld(this.mask.w / 2, this.mask.h - 1.5); }
+
+  rollShots() { const [a, b] = this.R.shots; return a + Math.floor(Math.random() * (b - a + 1)); }
+
+  // where the other live tanks are parked, or heading to (one passing by doesn't count)
+  tankSpots() {
+    const out = [];
+    for (const e of this.g.activeEnts()) if (e !== this && e.type === 'tank' && !e.dead) out.push(e.moving ? e.goalX : e.x);
+    return out;
+  }
+
+  // pick a new firing position: a range in this role's band, on our side of
+  // the target, at least TANK_HOP away, inside the leash, and the candidate
+  // farthest from the other tanks so a group spreads out instead of bunching
+  relocate(t) {
+    const r = Math.random, R = this.R, side = sign(this.x - t.x) || 1, others = this.tankSpots();
+    let lo = this.homeX - R.leash, hi = this.homeX + R.leash;
+    if (this.wallLT > 0) lo = Math.max(lo, this.wallL);
+    if (this.wallRT > 0) hi = Math.min(hi, this.wallR);
+    lo = Math.min(lo, this.x); hi = Math.max(hi, this.x);
+    // boxed in between walls (a dip it can't climb out of): keep firing from here
+    if (hi - lo < TANK_HOP) { this.shots = this.rollShots(); this.quietT = 0; return; }
+    let best = null, bestScore = -Infinity;
+    for (let i = 0; i < 10; i++) {
+      // the odd rusher swings past to the target's other side
+      const sd = this.role === 'rusher' && r() < 0.3 ? -side : side;
+      const b0 = t.x + sd * R.near, b1 = t.x + sd * R.far;
+      let a = Math.max(Math.min(b0, b1), lo), b = Math.min(Math.max(b0, b1), hi);
+      // band out of reach (leash, wall): use the reachable 60 nearest it
+      if (a > b) { if (Math.min(b0, b1) > hi) { b = hi; a = Math.max(lo, hi - 60); } else { a = lo; b = Math.min(hi, lo + 60); } }
+      let gx = a + r() * (b - a);
+      if (Math.abs(gx - this.x) < TANK_HOP) gx = clamp(this.x + (r() < 0.5 ? -1 : 1) * (TANK_HOP + r() * 20), lo, hi);
+      const gap = others.reduce((m, o) => Math.min(m, Math.abs(o - gx)), 999);
+      const score = Math.min(gap, 60) + (Math.abs(gx - this.x) >= TANK_HOP ? 20 : 0) + r() * 5;
+      if (score > bestScore) { bestScore = score; best = gx; }
+    }
+    this.goalX = best; this.goalT = 4 + Math.abs(best - this.x) / (9 * R.speed); this.moving = true;
+  }
+
+  crowded() { return this.tankSpots().some((o) => Math.abs(o - this.x) < TANK_GAP); }
+
+  // driving direction (-1..1) toward the current goal
+  drive(t, dt) {
+    const r = Math.random;
+    this.wallLT -= dt; this.wallRT -= dt;
+    if (this.backT > 0) { this.backT -= dt; return this.backDir; }
+    let dx = 0;
+    if (t) {
+      if (!this.moving) {
+        // parked: fire `shots` rounds from here; move on once they're spent,
+        // or when no shot has been possible for a while (out of range, no arc)
+        this.quietT += dt;
+        let go = this.shots <= 0 || this.quietT > TANK_QUIET;
+        if (!go && (this.crowdT -= dt) <= 0) { this.crowdT = 0.5; go = this.crowded(); }
+        if (go) this.relocate(t);
+      }
+      if (this.moving) {
+        if (Math.abs(this.goalX - this.x) < 3 || (this.goalT -= dt) <= 0) {
+          this.moving = false; this.shots = this.rollShots(); this.quietT = 0; this.crowdT = 0.5;
+        } else dx = this.R.speed * sign(this.goalX - this.x);
+      }
+    } else {
+      this.moving = false; this.quietT = 0;
+      // patrol around home, mostly parked
+      if ((this.goalT -= dt) <= 0 || Math.abs(this.goalX - this.x) < 3) {
+        this.goalT = 6 + r() * 8;
+        this.goalX = r() < 0.5 ? this.x : this.homeX + (r() - 0.5) * 2 * TANK_PATROL;
+      }
+      if (Math.abs(this.goalX - this.x) >= 3) dx = 0.6 * sign(this.goalX - this.x);
+    }
+    // leashed: drive back toward home instead of freezing at the limit
+    const away = this.x - this.homeX;
+    if (Math.abs(away) > (t ? this.R.leash : TANK_LEASH) && sign(dx) === sign(away)) dx = -sign(away) * Math.abs(dx || 1);
+    return dx;
+  }
 
   update(dt) {
     const g = this.g, w = g.world;
@@ -677,14 +776,11 @@ export class Tank extends Ent {
       return;
     }
     const t = g.nearestTarget(this.x, this.y, 300);
-    let dx = 0;
+    const dx = this.drive(t, dt);
+    if (!t && dx) this.facing = sign(dx);
     if (t) {
       const ddx = t.x - this.x;
       this.facing = sign(ddx);
-      const want = 70;
-      if (Math.abs(ddx) > want + 25) dx = sign(ddx);
-      else if (Math.abs(ddx) < want - 25) dx = -sign(ddx);
-      if (Math.abs(this.x + dx - this.homeX) > 140) dx = 0;
       // ballistic aim
       const v = 150, gr = 40;
       const tt = Math.abs(ddx) / (v * 0.7);
@@ -695,8 +791,9 @@ export class Tank extends Ent {
         const goal = px >= 0 ? a : Math.PI - a;
         this.aim += clamp(goal - this.aim, -1.5 * dt, 1.5 * dt);
         this.reload -= dt;
-        if (this.reload <= 0 && Math.abs(goal - this.aim) < 0.1 && Math.hypot(px, py) < 260) {
-          this.reload = tankReload(w.difficulty(this.x)) + Math.random();
+        if (!this.moving && this.reload <= 0 && Math.abs(goal - this.aim) < 0.1 && Math.hypot(px, py) < 260) {
+          this.reload = TANK_RELOAD_K * tankReload(w.difficulty(this.x)) + Math.random();
+          this.shots--; this.quietT = 0;
           const [bx, by] = this.pivot;
           const cx = Math.cos(this.aim), cy = Math.sin(this.aim);
           g.fireProjectile({ k: 's', x: bx + cx * 9, y: by + cy * 9, vx: cx * v, vy: cy * v });
@@ -708,7 +805,18 @@ export class Tank extends Ent {
     this.sx += clamp(-this.facing - this.sx, -dt * 4, dt * 4);
     this.feetY = this.y - this.mask.h / 2 + 1;
     const feet = { g, x: this.x, y: this.feetY, vy: this.vy };
-    walk(feet, dx * 9 * dt, dt, 3);
+    // buildings are solid to tracks too: stop at the front bumper, not inside
+    const fx = this.x + sign(dx) * (this.mask.w / 2 + 1);
+    const wall = dx && [2, 6, 10].some((h) => g.structAt(fx, this.feetY + h));
+    let res = walk(feet, wall ? 0 : dx * 9 * dt, dt, 3);
+    if (wall && res === 'idle') res = 'blocked';
+    // stalled against a wall or crater side: back off, then try again
+    this.stuckT = res === 'blocked' ? this.stuckT + dt : Math.max(0, this.stuckT - dt);
+    if (this.stuckT > 0.8) {
+      if (dx > 0) { this.wallR = this.x; this.wallRT = 20; } else { this.wallL = this.x; this.wallLT = 20; }
+      this.stuckT = 0; this.backDir = -sign(dx); this.backT = 1 + Math.random() * 1.5;
+      this.goalT = 0; this.moving = false; this.quietT = TANK_QUIET; // pick a new spot after backing off
+    }
     this.x = feet.x; this.vy = feet.vy;
     this.y = feet.y + this.mask.h / 2 - 1;
     const gl = w.groundBelow(this.x - 8, feet.y, 4, 8) ?? feet.y, gr2 = w.groundBelow(this.x + 8, feet.y, 4, 8) ?? feet.y;
